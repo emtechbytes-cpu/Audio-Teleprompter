@@ -735,3 +735,339 @@ h2 {
 .hint.warn {
   color: var(--warning);
 }
+
+/* =====================================================================
+   Prompt 5: phone support, script library, help page, update banner
+   ===================================================================== */
+
+/* Amber accent for warning notices (.hint.warn already referenced it). */
+:root {
+  --warning: #ffb020;
+}
+
+/* Phone requirement: controls must not trigger double-tap zoom. */
+button,
+.btn,
+.link-btn,
+input,
+select,
+textarea {
+  touch-action: manipulation;
+}
+
+/* ---- safe areas: notch, home bar, rounded corners (viewport-fit=cover) ---- */
+
+.script-screen {
+  padding-top: max(20px, env(safe-area-inset-top));
+  padding-right: max(16px, env(safe-area-inset-right));
+  padding-bottom: max(48px, env(safe-area-inset-bottom));
+  padding-left: max(16px, env(safe-area-inset-left));
+}
+
+.prompter {
+  box-sizing: border-box;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
+}
+
+.overlay,
+.dialog-overlay,
+.library-overlay {
+  padding-top: max(16px, env(safe-area-inset-top));
+  padding-right: max(16px, env(safe-area-inset-right));
+  padding-bottom: max(16px, env(safe-area-inset-bottom));
+  padding-left: max(16px, env(safe-area-inset-left));
+}
+
+/* ---- title row (script screen + help screen) ---- */
+
+.title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.title-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* ---- help screen ---- */
+
+.help-screen {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 20px 16px 48px;
+}
+
+.help-screen section {
+  margin-bottom: 28px;
+}
+
+.help-screen h2 {
+  font-size: 1.15rem;
+  margin: 0 0 8px;
+}
+
+.help-screen h3 {
+  font-size: 1rem;
+  margin: 16px 0 6px;
+}
+
+.help-screen ul {
+  margin: 6px 0;
+  padding-left: 22px;
+}
+
+/* ---- dialogs (continue prompt) ---- */
+
+.dialog-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.75);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 30;
+}
+
+.dialog {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 20px;
+  width: min(440px, 100%);
+  max-height: 100%;
+  overflow: auto;
+}
+
+.dialog h2 {
+  font-size: 1.15rem;
+  margin: 0 0 8px;
+}
+
+.dialog p {
+  color: var(--muted);
+  margin: 0 0 4px;
+}
+
+.dialog-buttons {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+/* ---- script library panel ---- */
+
+.library-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.75);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 20;
+}
+
+.library-panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  width: min(720px, 100%);
+  max-height: 100%;
+  overflow: auto;
+  padding: 20px;
+}
+
+.library-header {
+  align-items: center;
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.library-header h2 {
+  font-size: 1.2rem;
+  margin: 0;
+}
+
+.library-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.library-row {
+  align-items: center;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+  padding: 10px 8px;
+}
+
+.library-row-active {
+  background: var(--surface-2);
+  border-radius: 8px;
+}
+
+.library-name {
+  background: none;
+  border: none;
+  color: var(--text);
+  cursor: pointer;
+  font: inherit;
+  padding: 4px 0;
+  text-align: left;
+}
+
+.library-name .hint {
+  display: block;
+}
+
+.library-actions {
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.library-rename input {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  font: inherit;
+  max-width: 320px;
+  padding: 6px 10px;
+  width: 100%;
+}
+
+.library-footer {
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+  padding-top: 12px;
+}
+
+.link-danger {
+  color: var(--stop);
+}
+
+/* ---- import plan and report ---- */
+
+.import-plan,
+.import-report {
+  margin: 12px 0;
+}
+
+.import-conflict {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  margin: 10px 0;
+  padding: 10px 12px;
+}
+
+.import-conflict legend {
+  color: var(--muted);
+  font-size: 0.9rem;
+  padding: 0 6px;
+}
+
+.resolution-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.resolution-picker label {
+  align-items: baseline;
+  display: flex;
+  gap: 8px;
+}
+
+/* ---- presets row ---- */
+
+.presets-row {
+  margin: 12px 0;
+}
+
+.presets-list {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.btn-preset {
+  font-size: 0.9rem;
+  padding: 6px 12px;
+}
+
+.preset-custom {
+  align-items: center;
+  display: inline-flex;
+  gap: 2px;
+}
+
+.preset-delete {
+  background: none;
+  border: none;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 1rem;
+  line-height: 1;
+  padding: 4px 6px;
+}
+
+.preset-delete:hover {
+  color: var(--stop);
+}
+
+.preset-save-form {
+  align-items: center;
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.preset-save-form input {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  font: inherit;
+  padding: 6px 10px;
+}
+
+/* ---- notices ---- */
+
+.notice-warning {
+  border-color: var(--warning);
+}
+
+/* ---- update banner ---- */
+
+.update-banner {
+  align-items: center;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: center;
+  left: 0;
+  padding: 10px 16px calc(10px + env(safe-area-inset-bottom));
+  position: fixed;
+  right: 0;
+  z-index: 40;
+}

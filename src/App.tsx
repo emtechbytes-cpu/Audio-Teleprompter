@@ -22,6 +22,17 @@ import { isButtonLike, isTextField, shortcutAction } from './keyboard';
 import ScriptScreen from './ScriptScreen';
 import type { MicSetupState } from './ScriptScreen';
 import PrompterScreen from './PrompterScreen';
+import { HelpScreen } from './HelpContent';
+import LibraryPanel from './LibraryPanel';
+import ContinueDialog from './ContinueDialog';
+import type { Preset } from './presets';
+import type { StoredPosition, StoredScript } from './library';
+import { LibraryStore, createBrowserKeyValueStore } from './libraryStore';
+import { ScreenWakeLock } from './wakeLock';
+import type { WakeLockApiLike } from './wakeLock';
+import { shouldPauseOnHide } from './backgroundPause';
+import { applyWaitingUpdate, registerPwa, shouldOfferUpdate } from './pwa';
+import type { PwaRegistrationLike, PwaWorkerLike } from './pwa';
 
 // --- Prompt 4 Part C: on-device recogniser loading --------------------------
 // Transformers.js is imported on demand: the app bundle stays small, and the
@@ -126,11 +137,76 @@ function errorText(e: unknown): string {
   return 'Speech could not be started.';
 }
 
+/** Screens the container can show. 'help' is the in-app help page (Prompt 5). */
+type ScreenName = 'script' | 'prompter' | 'help';
+
+/**
+ * Adapters from the real service-worker objects to the small interfaces in
+ * pwa.ts, so the update logic can be exercised by tests with fakes.
+ */
+function asWorkerLike(worker: ServiceWorker | null): PwaWorkerLike | null {
+  if (worker === null) return null;
+  return {
+    get state(): string {
+      return worker.state;
+    },
+    addEventListener(type, listener) {
+      worker.addEventListener(type, () => listener());
+    },
+    postMessage(message) {
+      worker.postMessage(message);
+    },
+  };
+}
+
+function asRegistrationLike(
+  registration: ServiceWorkerRegistration,
+): PwaRegistrationLike {
+  return {
+    get waiting(): PwaWorkerLike | null {
+      return asWorkerLike(registration.waiting);
+    },
+    get installing(): PwaWorkerLike | null {
+      return asWorkerLike(registration.installing);
+    },
+    addEventListener(type, listener) {
+      registration.addEventListener(type, () => listener());
+    },
+  };
+}
+
 export default function App() {
-  const [screen, setScreen] = useState<'script' | 'prompter'>('script');
-  const [scriptText, setScriptText] = useState(EXAMPLE_SCRIPT);
-  const [chapters, setChapters] = useState<Chapter[]>(() => parseScript(EXAMPLE_SCRIPT));
-  const [settings, setSettings] = useState<PlaybackSettings>({ ...DEFAULT_SETTINGS });
+  const [screen, setScreen] = useState<ScreenName>('script');
+  // Prompt 5: the script library. Created once per mount. createBrowserKeyValueStore
+  // falls back to memory storage (and reports 'blocked') when localStorage is
+  // unavailable, so this is safe even where window is missing (the tests).
+  const [, setLibraryVersion] = useState(0);
+  const [library] = useState(() => {
+    const { store: keyStore } = createBrowserKeyValueStore();
+    const fresh = new LibraryStore({
+      storage: keyStore,
+      onChange: () => setLibraryVersion((v) => v + 1),
+    });
+    // load() is synchronous and never fires onChange, so it is safe here.
+    fresh.load();
+    const scripts = fresh.listScripts();
+    const newest =
+      scripts.length === 0
+        ? null
+        : scripts.reduce((a, b) => (b.updatedAt > a.updatedAt ? b : a));
+    return { store: fresh, initial: newest };
+  });
+  const store = library.store;
+  const [activeScriptId, setActiveScriptId] = useState<string | null>(
+    library.initial?.id ?? null,
+  );
+  const [scriptText, setScriptText] = useState(library.initial?.text ?? EXAMPLE_SCRIPT);
+  const [chapters, setChapters] = useState<Chapter[]>(() =>
+    parseScript(library.initial?.text ?? EXAMPLE_SCRIPT),
+  );
+  const [settings, setSettings] = useState<PlaybackSettings>(() => ({
+    ...(library.initial?.settings ?? DEFAULT_SETTINGS),
+  }));
   const [keepAwake, setKeepAwake] = useState(true);
   const [snapshot, setSnapshot] = useState<EngineSnapshot | null>(null);
   const [hasSession, setHasSession] = useState(false);
@@ -141,6 +217,16 @@ export default function App() {
   const [helpOpen, setHelpOpen] = useState(false);
   const [chaptersOpen, setChaptersOpen] = useState(false);
   const [adjustOpen, setAdjustOpen] = useState(false);
+  // Prompt 5 state: library panel, the continue offer, update banner, wake lock.
+  const [libraryOpen, setLibraryOpen] = useState(false);
+  const [pendingContinue, setPendingContinue] = useState<{
+    scriptId: string;
+    position: StoredPosition;
+  } | null>(null);
+  const [updateRegistration, setUpdateRegistration] =
+    useState<PwaRegistrationLike | null>(null);
+  const [updateDismissed, setUpdateDismissed] = useState(false);
+  const [wakeLockUnsupported, setWakeLockUnsupported] = useState(false);
 
   const speakerRef = useRef<BrowserSpeaker | null>(null);
   const engineRef = useRef<PlaybackEngine | null>(null);
@@ -151,6 +237,8 @@ export default function App() {
   const pausedSinceRef = useRef<number | null>(null);
   const lastBeepSecondRef = useRef<number | null>(null);
   const lastStateRef = useRef<EngineSnapshot['state'] | null>(null);
+  const wakeLockRef = useRef<ScreenWakeLock | null>(null);
+  const lastSavedPositionRef = useRef<StoredPosition | null>(null);
 
   const speechSupported =
     typeof window !== 'undefined' && typeof window.speechSynthesis !== 'undefined';
@@ -194,6 +282,8 @@ export default function App() {
     lastBeepSecondRef.current = null;
     lastStateRef.current = null;
     toneRef.current?.stopHum();
+    // Prompt 5: with the session gone the screen may sleep again.
+    wakeLockRef.current?.release();
     setSnapshot(null);
     setHasSession(false);
   };
@@ -360,7 +450,7 @@ export default function App() {
     engineRef.current?.resume();
   };
 
-  const handleStart = (): void => {
+  const handleStart = (resumePosition?: StoredPosition | null): void => {
     setStartError(null);
     setVoicePreviewError(null);
     previewRef.current?.cancel();
@@ -395,11 +485,23 @@ export default function App() {
     setHasSession(true);
     // Audio is only allowed after a user gesture; Start is one.
     ensureTone().resume();
+    // Prompt 5: "Continue" jumps to the saved position first. From idle a
+    // jump arms pendingStart, and the play() below consumes it, so playback
+    // starts exactly from there.
+    if (resumePosition !== undefined && resumePosition !== null) {
+      engine.jumpToSentence(
+        resumePosition.chapter,
+        resumePosition.paragraph,
+        resumePosition.sentence,
+      );
+    }
     engine.play();
     setHelpOpen(false);
     setChaptersOpen(false);
     setAdjustOpen(false);
     setScreen('prompter');
+    // Prompt 5: keep the screen awake for the session.
+    void wakeLockRef.current?.acquire();
   };
 
   const handleResume = (): void => {
@@ -413,6 +515,8 @@ export default function App() {
   const handleStop = (): void => {
     previewRef.current?.cancel();
     previewRef.current = null;
+    // Prompt 5: write the final position and any edits before leaving.
+    store.flush();
     engineRef.current?.stop();
     disposeSession();
     // Prompt 4: an explicit Stop closes the microphone too — nothing keeps
@@ -429,11 +533,115 @@ export default function App() {
     const clamped = clampSettings(patch);
     setSettings((prev) => ({ ...prev, ...clamped }));
     engineRef.current?.setSettings(clamped);
+    // Prompt 5: each script remembers its own settings.
+    if (activeScriptId !== null) {
+      store.updateScript(activeScriptId, { settings: { ...settings, ...clamped } });
+    }
     if (clamped.howItChecks !== undefined) {
       // Part C: the recogniser may not exist yet; getListener() picks the
       // setting up when it is created.
       listenerRef.current?.setWordsMode(clamped.howItChecks === 'words');
     }
+  };
+
+  // --- Prompt 5: library handlers ---------------------------------------------
+
+  /**
+   * Loads a script into the editor. With offerContinue set, a script that
+   * has a saved position asks "Continue or Start over" instead of quietly
+   * jumping somewhere.
+   */
+  const loadScript = (script: StoredScript, offerContinue: boolean): void => {
+    previewRef.current?.cancel();
+    previewRef.current = null;
+    disposeSession();
+    setActiveScriptId(script.id);
+    setScriptText(script.text);
+    setChapters(parseScript(script.text));
+    setSettings({ ...script.settings });
+    lastSavedPositionRef.current = null;
+    if (offerContinue && script.lastPosition !== null) {
+      setPendingContinue({ scriptId: script.id, position: script.lastPosition });
+    } else {
+      setPendingContinue(null);
+    }
+    setLibraryOpen(false);
+    setScreen('script');
+  };
+
+  const handleOpenScript = (id: string): void => {
+    const script = store.getScript(id);
+    if (script !== null) loadScript(script, true);
+  };
+
+  /** The active script was deleted elsewhere; keep the editor pointing at something. */
+  const handleActiveChanged = (): void => {
+    if (activeScriptId === null) return;
+    if (store.getScript(activeScriptId) !== null) return;
+    const scripts = store.listScripts();
+    const newest =
+      scripts.length === 0 ? null : scripts.reduce((a, b) => (b.updatedAt > a.updatedAt ? b : a));
+    if (newest === null) {
+      const created = store.createScript('Untitled script');
+      setActiveScriptId(created.id);
+      setScriptText(created.text);
+      setChapters(parseScript(created.text));
+    } else {
+      setActiveScriptId(newest.id);
+      setScriptText(newest.text);
+      setChapters(parseScript(newest.text));
+      setSettings({ ...newest.settings });
+    }
+    lastSavedPositionRef.current = null;
+    setPendingContinue(null);
+  };
+
+  const handleScriptTextChange = (text: string): void => {
+    setScriptText(text);
+    if (activeScriptId !== null) store.updateScript(activeScriptId, { text });
+  };
+
+  const handleApplyPreset = (preset: Preset): void => {
+    updateSettings(preset.settings);
+  };
+
+  /** Returns an error message (e.g. a duplicate name), or null on success. */
+  const handleSavePreset = (name: string): string | null => {
+    const result = store.saveCustomPreset(name, settings);
+    return result.error ?? null;
+  };
+
+  const handleDeletePreset = (id: string): void => {
+    store.deleteCustomPreset(id);
+  };
+
+  const handleContinue = (): void => {
+    const pending = pendingContinue;
+    setPendingContinue(null);
+    if (pending === null) return;
+    handleStart(pending.position);
+  };
+
+  const handleStartOver = (): void => {
+    const pending = pendingContinue;
+    setPendingContinue(null);
+    if (pending === null) return;
+    // Drop the saved spot; Start on the script screen then plays from the top.
+    store.updateScript(pending.scriptId, { lastPosition: null });
+  };
+
+  const handleApplyUpdate = (): void => {
+    const registration = updateRegistration;
+    if (registration === null) return;
+    setUpdateRegistration(null);
+    applyWaitingUpdate(registration);
+    // The waiting worker takes over; then reload onto the new version. The
+    // banner never appears mid-session, so this reload cannot interrupt one.
+    const reload = (): void => {
+      window.location.reload();
+    };
+    navigator.serviceWorker.addEventListener('controllerchange', reload, { once: true });
+    window.setTimeout(reload, 2000);
   };
 
   const previewVoice = (voiceId: string | undefined): void => {
@@ -579,6 +787,35 @@ export default function App() {
     }
     lastStateRef.current = state;
 
+    // Prompt 5: the session is over once the script has finished; let the
+    // screen sleep again.
+    if (state === 'finished') wakeLockRef.current?.release();
+
+    // Prompt 5: remember where playback stopped so opening this script
+    // later can offer "Continue". The store debounces the actual write.
+    if (activeScriptId !== null) {
+      if (state === 'finished') {
+        if (lastSavedPositionRef.current !== null) {
+          lastSavedPositionRef.current = null;
+          store.updateScript(activeScriptId, { lastPosition: null });
+        }
+      } else if (snapshot.position !== null) {
+        const { chapter, paragraph, sentence } = snapshot.position;
+        const previous = lastSavedPositionRef.current;
+        if (
+          previous === null ||
+          previous.chapter !== chapter ||
+          previous.paragraph !== paragraph ||
+          previous.sentence !== sentence
+        ) {
+          lastSavedPositionRef.current = { chapter, paragraph, sentence };
+          store.updateScript(activeScriptId, {
+            lastPosition: { chapter, paragraph, sentence },
+          });
+        }
+      }
+    }
+
     if (tone !== null) {
       const sessionOver = state === 'idle' || state === 'finished' || state === 'error';
       if (!keepAwake || sessionOver) {
@@ -605,67 +842,216 @@ export default function App() {
     } else {
       lastBeepSecondRef.current = null;
     }
-  }, [snapshot, screen, keepAwake]);
+  }, [snapshot, screen, keepAwake, activeScriptId, store]);
+
+  // --- Prompt 5: phone behaviour ---------------------------------------------
+
+  // Screen wake lock: created once, re-requested whenever the page becomes
+  // visible again, released when the session ends (disposeSession and the
+  // finished-state branch of the snapshot effect above).
+  useEffect(() => {
+    const api = (navigator as unknown as { wakeLock?: WakeLockApiLike }).wakeLock ?? null;
+    const lock = new ScreenWakeLock({
+      api,
+      onStateChange: (state) => {
+        if (state === 'unsupported') setWakeLockUnsupported(true);
+      },
+    });
+    wakeLockRef.current = lock;
+    setWakeLockUnsupported(lock.isUnsupported());
+    return () => {
+      wakeLockRef.current = null;
+      void lock.release();
+    };
+  }, []);
+
+  // Saving and clean pause when the page goes into the background.
+  useEffect(() => {
+    const handleVisibility = (): void => {
+      const lock = wakeLockRef.current;
+      if (document.visibilityState === 'hidden') {
+        store.flush();
+        const engine = engineRef.current;
+        if (engine !== null && shouldPauseOnHide(engine.getSnapshot().state)) {
+          engine.pause();
+        }
+        lock?.handleHidden();
+      } else {
+        // Back in the foreground: the browser may have dropped the wake lock
+        // while hidden. Ask for it again; the session stays paused until the
+        // user presses Resume.
+        void lock?.handleVisible();
+      }
+    };
+    const handlePageHide = (): void => {
+      store.flush();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', handlePageHide);
+    };
+  }, [store]);
+
+  // Service worker: register for offline use and for update offers. The
+  // banner only appears between sessions; updating never reloads mid-session.
+  useEffect(() => {
+    if (!('serviceWorker' in navigator)) return;
+    void registerPwa(
+      (url) => navigator.serviceWorker.register(url).then(asRegistrationLike),
+      (registration) => {
+        // A waiting worker only means "update available" when something
+        // already controls the page. On a first visit the new worker
+        // briefly reports an 'installed' state before activating itself —
+        // that is not an update, and the banner must not appear.
+        if (navigator.serviceWorker.controller) setUpdateRegistration(registration);
+      },
+    );
+  }, []);
+
+  // First run: seed the library with the example script so the app is never
+  // empty and there is something to play immediately.
+  useEffect(() => {
+    if (store.listScripts().length > 0) return;
+    const script = store.createScript('My first script', EXAMPLE_SCRIPT);
+    setActiveScriptId(script.id);
+    setScriptText(script.text);
+    setChapters(parseScript(script.text));
+  }, [store]);
 
   // --- render ---------------------------------------------------------------
 
+  const activeScript = activeScriptId === null ? null : store.getScript(activeScriptId);
+  const continueScript =
+    pendingContinue === null ? null : store.getScript(pendingContinue.scriptId);
+  const customPresets = store
+    .snapshot()
+    .presets.map((preset) => ({ ...preset, builtIn: false }));
+  const saveProblem = store.getSaveProblem();
+  const storageProblemMessage =
+    saveProblem === null
+      ? null
+      : saveProblem === 'full'
+        ? 'Device storage is full, so changes are not being saved.'
+        : 'This browser is blocking storage, so scripts cannot be saved between visits.';
+
+  const showUpdateBanner = shouldOfferUpdate(updateRegistration !== null, hasSession);
+
+  if (screen === 'help') {
+    return <HelpScreen onBack={() => setScreen('script')} />;
+  }
+
   if (screen === 'prompter' && snapshot !== null) {
     return (
-      <PrompterScreen
-        snapshot={snapshot}
-        chapters={chapters}
-        settings={settings}
-        helpOpen={helpOpen}
-        chaptersOpen={chaptersOpen}
-        adjustOpen={adjustOpen}
-        onToggleHelp={() => setHelpOpen((v) => !v)}
-        onToggleChapters={() => setChaptersOpen((v) => !v)}
-        onToggleAdjust={() => setAdjustOpen((v) => !v)}
-        onBack={() => engineRef.current?.back()}
-        onTogglePause={togglePause}
-        onRepeat={() => engineRef.current?.repeat()}
-        onNext={() => engineRef.current?.next()}
-        onRedoParagraph={() => engineRef.current?.redoParagraph()}
-        onRedoChapter={() => engineRef.current?.redoChapter()}
-        onJumpSentence={(chapter, paragraph, sentence) => {
-          engineRef.current?.jumpToSentence(chapter, paragraph, sentence);
-          setChaptersOpen(false);
-        }}
-        onJumpChapter={(chapter) => {
-          engineRef.current?.jumpToChapter(chapter);
-          setChaptersOpen(false);
-        }}
-        onStop={handleStop}
-        onSettingsChange={updateSettings}
-        onAccept={() => engineRef.current?.accept()}
-        latencyMs={lastLatency}
-        onUseTimedGap={handleUseTimedGap}
-      />
+      <>
+        <PrompterScreen
+          snapshot={snapshot}
+          chapters={chapters}
+          settings={settings}
+          helpOpen={helpOpen}
+          chaptersOpen={chaptersOpen}
+          adjustOpen={adjustOpen}
+          onToggleHelp={() => setHelpOpen((v) => !v)}
+          onToggleChapters={() => setChaptersOpen((v) => !v)}
+          onToggleAdjust={() => setAdjustOpen((v) => !v)}
+          onBack={() => engineRef.current?.back()}
+          onTogglePause={togglePause}
+          onRepeat={() => engineRef.current?.repeat()}
+          onNext={() => engineRef.current?.next()}
+          onRedoParagraph={() => engineRef.current?.redoParagraph()}
+          onRedoChapter={() => engineRef.current?.redoChapter()}
+          onJumpSentence={(chapter, paragraph, sentence) => {
+            engineRef.current?.jumpToSentence(chapter, paragraph, sentence);
+            setChaptersOpen(false);
+          }}
+          onJumpChapter={(chapter) => {
+            engineRef.current?.jumpToChapter(chapter);
+            setChaptersOpen(false);
+          }}
+          onStop={handleStop}
+          onSettingsChange={updateSettings}
+          onAccept={() => engineRef.current?.accept()}
+          latencyMs={lastLatency}
+          onUseTimedGap={handleUseTimedGap}
+        />
+        {showUpdateBanner && !updateDismissed && (
+          <div className="update-banner" role="status">
+            <span>A new version is ready.</span>
+            <button type="button" className="btn btn-accent" onClick={handleApplyUpdate}>
+              Update now
+            </button>
+            <button type="button" className="link-btn" onClick={() => setUpdateDismissed(true)}>
+              Later
+            </button>
+          </div>
+        )}
+      </>
     );
   }
 
   const hasPausedSession = hasSession && snapshot !== null && snapshot.state === 'paused';
   return (
-    <ScriptScreen
-      scriptText={scriptText}
-      onScriptTextChange={setScriptText}
-      settings={settings}
-      onSettingsChange={updateSettings}
-      keepAwake={keepAwake}
-      onKeepAwakeChange={setKeepAwake}
-      voices={voices}
-      voicesSettled={voicesSettled}
-      speechSupported={speechSupported}
-      onPreviewVoice={previewVoice}
-      voicePreviewError={voicePreviewError}
-      startError={startError}
-      hasPausedSession={hasPausedSession}
-      onStart={handleStart}
-      onResume={handleResume}
-      mic={micState}
-      onMicEnable={() => void handleMicEnable()}
-      onMicDeviceChange={(id) => void handleMicDeviceChange(id)}
-      onMicCheck={(check) => void handleMicCheck(check)}
-    />
+    <>
+      <ScriptScreen
+        scriptText={scriptText}
+        onScriptTextChange={handleScriptTextChange}
+        settings={settings}
+        onSettingsChange={updateSettings}
+        keepAwake={keepAwake}
+        onKeepAwakeChange={setKeepAwake}
+        voices={voices}
+        voicesSettled={voicesSettled}
+        speechSupported={speechSupported}
+        onPreviewVoice={previewVoice}
+        voicePreviewError={voicePreviewError}
+        startError={startError}
+        hasPausedSession={hasPausedSession}
+        onStart={() => handleStart()}
+        onResume={handleResume}
+        mic={micState}
+        onMicEnable={() => void handleMicEnable()}
+        onMicDeviceChange={(id) => void handleMicDeviceChange(id)}
+        onMicCheck={(check) => void handleMicCheck(check)}
+        onOpenLibrary={() => setLibraryOpen(true)}
+        onOpenHelp={() => setScreen('help')}
+        activeScriptName={activeScript === null ? null : activeScript.name}
+        storageProblemMessage={storageProblemMessage}
+        wakeLockUnsupported={wakeLockUnsupported}
+        customPresets={customPresets}
+        onApplyPreset={handleApplyPreset}
+        onSavePreset={handleSavePreset}
+        onDeletePreset={handleDeletePreset}
+      />
+      {libraryOpen && (
+        <LibraryPanel
+          store={store}
+          activeScriptId={activeScriptId}
+          onOpen={handleOpenScript}
+          onActiveChanged={handleActiveChanged}
+          onClose={() => setLibraryOpen(false)}
+        />
+      )}
+      {pendingContinue !== null && continueScript !== null && (
+        <ContinueDialog
+          scriptName={continueScript.name}
+          position={pendingContinue.position}
+          onContinue={handleContinue}
+          onStartOver={handleStartOver}
+          onClose={() => setPendingContinue(null)}
+        />
+      )}
+      {showUpdateBanner && !updateDismissed && (
+        <div className="update-banner" role="status">
+          <span>A new version is ready.</span>
+          <button type="button" className="btn btn-accent" onClick={handleApplyUpdate}>
+            Update now
+          </button>
+          <button type="button" className="link-btn" onClick={() => setUpdateDismissed(true)}>
+            Later
+          </button>
+        </div>
+      )}
+    </>
   );
 }

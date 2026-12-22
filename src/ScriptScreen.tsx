@@ -12,6 +12,8 @@ import { sentenceSpeechItems } from './speechItems';
 import { estimateSessionMs, formatDurationMs } from './estimate';
 import type { PlaybackSettings } from './engine';
 import type { BrowserVoiceInfo } from './browserSpeaker';
+import PresetsRow from './PresetsRow';
+import type { Preset } from './presets';
 
 export interface ScriptScreenProps {
   scriptText: string;
@@ -37,6 +39,19 @@ export interface ScriptScreenProps {
   onMicEnable?(): void;
   onMicDeviceChange?(deviceId: string): void;
   onMicCheck?(check: 'noise' | 'level' | 'echo'): void;
+  /**
+   * Prompt 5: saved scripts, presets and help. All optional so existing
+   * callers and tests keep compiling.
+   */
+  onOpenLibrary?(): void;
+  onOpenHelp?(): void;
+  activeScriptName?: string | null;
+  storageProblemMessage?: string | null;
+  wakeLockUnsupported?: boolean;
+  customPresets?: Preset[];
+  onApplyPreset?(preset: Preset): void;
+  onSavePreset?(name: string): string | null;
+  onDeletePreset?(id: string): void;
 }
 
 /** One microphone the browser offered. */
@@ -139,6 +154,15 @@ export default function ScriptScreen(props: ScriptScreenProps) {
     onMicEnable,
     onMicDeviceChange,
     onMicCheck,
+    onOpenLibrary,
+    onOpenHelp,
+    activeScriptName,
+    storageProblemMessage,
+    wakeLockUnsupported,
+    customPresets,
+    onApplyPreset,
+    onSavePreset,
+    onDeletePreset,
   } = props;
 
   const chapters = useMemo(() => parseScript(scriptText), [scriptText]);
@@ -222,7 +246,23 @@ export default function ScriptScreen(props: ScriptScreenProps) {
 
   return (
     <main className="script-screen">
-      <h1>Audio Teleprompter</h1>
+      <div className="title-row">
+        <h1>Audio Teleprompter</h1>
+        {(onOpenLibrary !== undefined || onOpenHelp !== undefined) && (
+          <div className="title-actions">
+            {onOpenLibrary !== undefined && (
+              <button type="button" className="btn" onClick={onOpenLibrary}>
+                My scripts{activeScriptName === null || activeScriptName === undefined ? '' : ` · ${activeScriptName}`}
+              </button>
+            )}
+            {onOpenHelp !== undefined && (
+              <button type="button" className="btn" onClick={onOpenHelp}>
+                Help
+              </button>
+            )}
+          </div>
+        )}
+      </div>
       <p className="hint">
         Paste your script below. The app reads it piece by piece into your earbuds and you repeat
         each piece to the camera.
@@ -231,6 +271,13 @@ export default function ScriptScreen(props: ScriptScreenProps) {
         Format: <code># Title</code> starts a chapter. A blank line starts a paragraph. Text in
         [brackets] is shown but not read.
       </p>
+
+      {storageProblemMessage !== null && storageProblemMessage !== undefined && (
+        <div className="notice notice-warning" role="alert">
+          <strong>Saving is not working.</strong> {storageProblemMessage} Your text stays on
+          screen — export your scripts from “My scripts” to keep them safe.
+        </div>
+      )}
 
       {!speechSupported && (
         <div className="notice" role="alert">
@@ -292,6 +339,14 @@ export default function ScriptScreen(props: ScriptScreenProps) {
 
       <section aria-label="Settings">
         <h2>Settings</h2>
+        {onApplyPreset !== undefined && onSavePreset !== undefined && onDeletePreset !== undefined && (
+          <PresetsRow
+            custom={customPresets ?? []}
+            onApply={onApplyPreset}
+            onSave={onSavePreset}
+            onDelete={onDeletePreset}
+          />
+        )}
         <div className="settings-grid">
           <div className="settings-field">
             <label className="field-label" htmlFor="mode">
@@ -595,6 +650,13 @@ export default function ScriptScreen(props: ScriptScreenProps) {
             </span>
           </label>
         </div>
+
+        {wakeLockUnsupported === true && (
+          <p className="hint" role="status">
+            This browser cannot keep the screen awake on its own. Raise your device's screen
+            timeout (for example to 5 or 10 minutes) so the screen does not sleep mid-session.
+          </p>
+        )}
 
         <div className="start-area">
           {hasPausedSession ? (
