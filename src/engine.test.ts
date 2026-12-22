@@ -1,0 +1,782 @@
+/**
+ * Playback engine tests (SPEC sections 6, 7, 8).
+ *
+ * A fake Clock and a fake Speaker give exact control of time and speech
+ * events, so the SPEC section 8 examples can be checked to the millisecond
+ * with no real waiting.
+ */
+import { describe, expect, it } from 'vitest';
+import { parseScript, countWords } from './parser';
+import { PlaybackEngine, DEFAULT_SETTINGS, itemTimeoutMs } from './engine';
+import type { Clock, Speaker } from './engine';
+
+// ---------------------------------------------------------------------------
+// Script used by the SPEC section 8 examples
+// ---------------------------------------------------------------------------
+
+const EXAMPLE_SCRIPT = `# Intro
+Hi there. Today I tested three tools, and one of them surprised me.
+
+Let's start.
+
+# Outro
+Thanks for watching.`;
+
+/** Fixed test values from SPEC section 8 ("even if the defaults in section 4
+ * change"). */
+const EXAMPLE_A_SETTINGS = {
+  mode: 'echo' as const,
+  unit: 'phrase' as const,
+  longestPhrase: 10,
+  gapType: 'match' as const,
+  gapMultiplier: 1.3,
+  shortestGap: 1.0,
+  paragraphPause: 2.0,
+  chapterPause: 3.0,
+  sentencePlays: 2,
+  paragraphPlays: 1,
+  chapterPlays: 1,
+  speed: 1.0,
+  countdown: 3,
+};
+
+const EXAMPLE_B_SETTINGS = {
+  ...EXAMPLE_A_SETTINGS,
+  unit: 'sentence' as const,
+  sentencePlays: 1,
+  paragraphPlays: 2,
+};
+
+// ---------------------------------------------------------------------------
+// Fake Clock
+// ---------------------------------------------------------------------------
+
+class FakeClock implements Clock {
+  private t = 0;
+  private nextId = 1;
+  private timers = new Map<number, { at: number; fn: () => void }>();
+
+  now(): number { return this.t; }
+
+  setTimeout(fn: () => void, ms: number): number {
+    const id = this.nextId++;
+    this.timers.set(id, { at: this.t + Math.max(0, ms), fn });
+    return id;
+  }
+
+  clearTimeout(id: number): void { this.timers.delete(id); }
+
+  /** Move the virtual clock forward, firing every timer whose deadline is
+   * reached, in deadline order. A timer scheduled by another timer at the
+   * same or an earlier time also fires within the same advance. */
+  advance(ms: number): void {
+    const target = this.t + Math.max(0, ms);
+    for (;;) {
+      let bestId = -1;
+      let bestAt = Infinity;
+      for (const [id, tm] of this.timers) {
+        if (tm.at <= target && (tm.at < bestAt || (tm.at === bestAt && id < bestId))) {
+          bestAt = tm.at; bestId = id;
+        }
+      }
+      if (bestId === -1) break;
+      const tm = this.timers.get(bestId)!;
+      this.timers.delete(bestId);
+      this.t = bestAt;
+      tm.fn();
+    }
+    this.t = target;
+  }
+
+  get pendingTimerCount(): number { return this.timers.size; }
+}
+
+// ---------------------------------------------------------------------------
+// Fake Speaker
+// ---------------------------------------------------------------------------
+
+interface FakeSpeakCall {
+  text: string;
+  speed: number;
+  voiceId: string | undefined;
+  speakT: number;      // clock time of the speak() call
+  startT: number | null;
+  endT: number | null;
+  errorT: number | null;
+  durMs: number;
+  cancelled: boolean;
+  events: { onStart(): void; onEnd(): void; onError(e: Error): void };
+  timerIds: number[];
+}
+
+type SpeakerMode = 'auto' | 'silent' | 'stuck' | 'error';
+
+class FakeSpeaker implements Speaker {
+  readonly calls: FakeSpeakCall[] = [];
+  mode: SpeakerMode = 'auto';
+  onSpeak: ((call: FakeSpeakCall) => void) | null = null;
+
+  constructor(private clock: FakeClock, private msPerWord = 300) {}
+
+  speak(text: string, options: { voiceId?: string; speed: number }, events: { onStart(): void; onEnd(): void; onError(e: Error): void }): { cancel(): void } {
+    const words = countWords(text);
+    const durMs = Math.max(0, Math.round((words * this.msPerWord) / Math.max(options.speed, 0.01)));
+    const call: FakeSpeakCall = {
+      text,
+      speed: options.speed,
+      voiceId: options.voiceId,
+      speakT: this.clock.now(),
+      startT: null,
+      endT: null,
+      errorT: null,
+      durMs,
+      cancelled: false,
+      events,
+      timerIds: [],
+    };
+    this.calls.push(call);
+    this.onSpeak?.(call);
+
+    // The fake voice starts immediately (0 ms).
+    const startId = this.clock.setTimeout(() => {
+      if (call.cancelled || call.startT !== null) return;
+      call.startT = this.clock.now();
+      events.onStart();
+    }, 0);
+    call.timerIds.push(startId);
+
+    if (this.mode === 'auto') {
+      const endId = this.clock.setTimeout(() => {
+        if (call.cancelled || call.endT !== null || call.errorT !== null) return;
+        call.endT = this.clock.now();
+        events.onEnd();
+      }, durMs);
+      call.timerIds.push(endId);
+    } else if (this.mode === 'error') {
+      const errId = this.clock.setTimeout(() => {
+        if (call.cancelled || call.endT !== null || call.errorT !== null) return;
+        call.errorT = this.clock.now();
+        events.onError(new Error('the voice module exploded'));
+      }, durMs);
+      call.timerIds.push(errId);
+    }
+    // mode 'stuck' and 'silent': no end event. 'silent' also suppresses start.
+    if (this.mode === 'silent') {
+      this.clock.clearTimeout(startId);
+      call.startT = null; // never starts
+    }
+
+    return {
+      cancel: () => {
+        call.cancelled = true;
+        for (const id of call.timerIds) this.clock.clearTimeout(id);
+      },
+    };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Test harness
+// ---------------------------------------------------------------------------
+
+type LogEntry = { t: number; kind: 'speak'; text: string; durMs: number } | { t: number; kind: 'state'; state: string; remainingMs: number | null; currentText: string; error: string | null };
+
+interface Harness {
+  clock: FakeClock;
+  speaker: FakeSpeaker;
+  engine: PlaybackEngine;
+  log: LogEntry[];
+  baseline: number;
+}
+
+function setup(scriptText: string, settings?: Partial<typeof DEFAULT_SETTINGS>, speakerMode: SpeakerMode = 'auto'): Harness {
+  const clock = new FakeClock();
+  const speaker = new FakeSpeaker(clock);
+  speaker.mode = speakerMode;
+  const engine = new PlaybackEngine(parseScript(scriptText), speaker, clock, settings);
+  const log: LogEntry[] = [];
+  engine.subscribe((s) => {
+    log.push({ t: clock.now(), kind: 'state', state: s.state, remainingMs: s.remainingMs, currentText: s.currentText, error: s.error });
+  });
+  speaker.onSpeak = (c) => { log.push({ t: c.speakT, kind: 'speak', text: c.text, durMs: c.durMs }); };
+  return { clock, speaker, engine, log, baseline: log.length };
+}
+
+function flatLog(h: Harness): string[] {
+  return h.log.slice(h.baseline).map(e =>
+    e.kind === 'speak'
+      ? `${e.t} speak "${e.text}" ${e.durMs}ms`
+      : `${e.t} ${e.state}${e.remainingMs !== null ? ` rem=${e.remainingMs}` : ''}${e.error ? ` err="${e.error}"` : ''}`
+  );
+}
+
+function statePubs(h: Harness, state: string): Array<{ t: number; remainingMs: number | null; currentText: string; error: string | null }> {
+  return h.log.slice(h.baseline).filter(e => e.kind === 'state' && e.state === state) as Array<{ t: number; remainingMs: number | null; currentText: string; error: string | null }>;
+}
+
+function speaks(h: Harness): FakeSpeakCall[] { return h.speaker.calls; }
+
+// ---------------------------------------------------------------------------
+// SPEC section 8, Example A
+// ---------------------------------------------------------------------------
+
+describe('SPEC section 8, Example A', () => {
+  it('matches the exact sequence and times', () => {
+    const h = setup(EXAMPLE_SCRIPT, EXAMPLE_A_SETTINGS);
+    h.engine.play();
+    h.clock.advance(34000);
+
+    const log = flatLog(h);
+    expect(log).toEqual([
+      '0 countdown rem=3000',
+      '3000 speak "Hi there." 600ms',
+      '3000 speaking',
+      '3600 gap rem=1000',
+      '4600 speak "Hi there." 600ms',
+      '4600 speaking',
+      '5200 gap rem=1000',
+      '6200 speak "Today I tested three tools," 1500ms',
+      '6200 speaking',
+      '7700 gap rem=1950',
+      '9650 speak "and one of them surprised me." 1800ms',
+      '9650 speaking',
+      '11450 gap rem=2340',
+      '13790 speak "Today I tested three tools," 1500ms',
+      '13790 speaking',
+      '15290 gap rem=1950',
+      '17240 speak "and one of them surprised me." 1800ms',
+      '17240 speaking',
+      '19040 gap rem=2340',
+      '21380 boundaryPause rem=2000',
+      '23380 speak "Let\'s start." 600ms',
+      '23380 speaking',
+      '23980 gap rem=1000',
+      '24980 speak "Let\'s start." 600ms',
+      '24980 speaking',
+      '25580 gap rem=1000',
+      '26580 boundaryPause rem=3000',
+      '29580 speak "Thanks for watching." 900ms',
+      '29580 speaking',
+      '30480 gap rem=1170',
+      '31650 speak "Thanks for watching." 900ms',
+      '31650 speaking',
+      '32550 gap rem=1170',
+      '33720 finished',
+    ]);
+
+    expect(h.engine.getSnapshot().state).toBe('finished');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// SPEC section 8, Example B
+// ---------------------------------------------------------------------------
+
+describe('SPEC section 8, Example B', () => {
+  it('matches the exact sequence and times', () => {
+    const h = setup(EXAMPLE_SCRIPT, EXAMPLE_B_SETTINGS);
+    h.engine.play();
+    h.clock.advance(40000);
+
+    const log = flatLog(h);
+    expect(log).toEqual([
+      '0 countdown rem=3000',
+      '3000 speak "Hi there." 600ms',
+      '3000 speaking',
+      '3600 gap rem=1000',
+      '4600 speak "Today I tested three tools, and one of them surprised me." 3300ms',
+      '4600 speaking',
+      '7900 gap rem=4290',
+      '12190 boundaryPause rem=2000',
+      '14190 speak "Hi there." 600ms',
+      '14190 speaking',
+      '14790 gap rem=1000',
+      '15790 speak "Today I tested three tools, and one of them surprised me." 3300ms',
+      '15790 speaking',
+      '19090 gap rem=4290',
+      '23380 boundaryPause rem=2000',
+      '25380 speak "Let\'s start." 600ms',
+      '25380 speaking',
+      '25980 gap rem=1000',
+      '26980 boundaryPause rem=2000',
+      '28980 speak "Let\'s start." 600ms',
+      '28980 speaking',
+      '29580 gap rem=1000',
+      '30580 boundaryPause rem=3000',
+      '33580 speak "Thanks for watching." 900ms',
+      '33580 speaking',
+      '34480 gap rem=1170',
+      // The SPEC listing stops at the chapter pause; with paragraph plays = 2 the
+      // Outro paragraph also plays twice, so the script finishes at 39.72 s.
+      '35650 boundaryPause rem=2000',
+      '37650 speak "Thanks for watching." 900ms',
+      '37650 speaking',
+      '38550 gap rem=1170',
+      '39720 finished',
+    ]);
+
+    expect(h.engine.getSnapshot().state).toBe('finished');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Play counts 2×2×2
+// ---------------------------------------------------------------------------
+
+describe('play counts 2×2×2', () => {
+  const PLAYS_SCRIPT = `# Only
+Alpha beta. Gamma delta.`;
+
+  it('runs each sentence, paragraph and chapter the right number of times', () => {
+    const h = setup(PLAYS_SCRIPT, {
+      ...EXAMPLE_A_SETTINGS,
+      paragraphPlays: 2,
+      chapterPlays: 2,
+      paragraphPause: 0,
+      chapterPause: 0,
+    });
+    h.engine.play();
+    h.clock.advance(29000);
+
+    const s = h.engine.getSnapshot();
+    expect(s.state).toBe('finished');
+    expect(s.plays.sentence.total).toBe(2);
+    expect(s.plays.paragraph.total).toBe(2);
+    expect(s.plays.chapter.total).toBe(2);
+
+    // 16 speaks total: 2 chapter plays × 2 paragraph plays × 2 sentence plays × 2
+    // sentences per paragraph play (zero-length boundary pauses add no time).
+    const allSpeaks = speaks(h);
+    expect(allSpeaks.length).toBe(16);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Gap formulas
+// ---------------------------------------------------------------------------
+
+describe('gap formulas', () => {
+  it('speed 1.5 with matched gaps scales correctly', () => {
+    const h = setup(EXAMPLE_SCRIPT, { ...EXAMPLE_A_SETTINGS, speed: 1.5, sentencePlays: 1 });
+    h.engine.play();
+    h.clock.advance(34000);
+
+    const gapPubs = statePubs(h, 'gap');
+    // "Hi there." 600ms at 1.5x -> 400ms, gap = max(1000, round(400×1.5×1.3)=780) = 1000
+    expect(gapPubs[0].remainingMs).toBe(1000);
+  });
+
+  it('fixed gap ignores word count', () => {
+    const h = setup(EXAMPLE_SCRIPT, { ...EXAMPLE_A_SETTINGS, gapType: 'fixed', fixedGap: 2.5, sentencePlays: 1 });
+    h.engine.play();
+    h.clock.advance(34000);
+
+    const gapPubs = statePubs(h, 'gap');
+    expect(gapPubs.every(g => g.remainingMs === 2500)).toBe(true);
+  });
+
+  it('shortest-gap limit floors the gap', () => {
+    const h = setup(EXAMPLE_SCRIPT, { ...EXAMPLE_A_SETTINGS, shortestGap: 5.0, sentencePlays: 1 });
+    h.engine.play();
+    h.clock.advance(34000);
+
+    const gapPubs = statePubs(h, 'gap');
+    // "Hi there." 600ms, matched = 780ms, but floor = 5000ms
+    expect(gapPubs[0].remainingMs).toBe(5000);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Shadow mode
+// ---------------------------------------------------------------------------
+
+describe('Shadow mode', () => {
+  it('has no gaps and runs continuously', () => {
+    const h = setup(EXAMPLE_SCRIPT, { ...EXAMPLE_A_SETTINGS, mode: 'shadow', sentencePlays: 1 });
+    h.engine.play();
+    h.clock.advance(34000);
+
+    const gapPubs = statePubs(h, 'gap');
+    expect(gapPubs.length).toBe(0);
+    expect(h.engine.getSnapshot().state).toBe('finished');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Unit = Paragraph
+// ---------------------------------------------------------------------------
+
+describe('unit = Paragraph', () => {
+  const PARA_SCRIPT = `# C
+Alpha beta. Gamma delta.
+
+Delta epsilon.`;
+
+  it('sents within paragraph are continuous, one gap per paragraph', () => {
+    const h = setup(PARA_SCRIPT, { ...EXAMPLE_A_SETTINGS, unit: 'paragraph', sentencePlays: 2 });
+    h.engine.play();
+    h.clock.advance(34000);
+
+    const allSpeaks = speaks(h);
+    // P0 has 2 sentences, P1 has 1; sentencePlays ignored, so 3 speaks total
+    expect(allSpeaks.length).toBe(3);
+    expect(h.engine.getSnapshot().state).toBe('finished');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Controls from every state (smoke matrix)
+// ---------------------------------------------------------------------------
+
+const STATES = ['idle', 'countdown', 'speaking', 'gap', 'boundaryPause', 'paused', 'finished', 'error'] as const;
+
+function driveTo(state: (typeof STATES)[number], mode: SpeakerMode = 'auto'): Harness {
+  const SMALL_SCRIPT = `# C
+Alpha beta. Beta gamma.
+
+Delta epsilon.`;
+  const CTRL_SETTINGS = { ...EXAMPLE_A_SETTINGS, sentencePlays: 1, paragraphPlays: 1, chapterPlays: 1 };
+
+  let h: Harness;
+  if (state === 'idle') {
+    h = setup(SMALL_SCRIPT, CTRL_SETTINGS, mode);
+  } else if (state === 'error') {
+    h = setup(SMALL_SCRIPT, CTRL_SETTINGS, 'stuck');
+    h.engine.play();
+    h.clock.advance(19000); // two lost-event timeouts on "Alpha beta." (8000 ms each)
+  } else if (state === 'finished') {
+    h = setup(EXAMPLE_SCRIPT, EXAMPLE_A_SETTINGS, mode);
+    h.engine.play();
+    h.clock.advance(34000);
+  } else {
+    h = setup(SMALL_SCRIPT, CTRL_SETTINGS, mode);
+    h.engine.play();
+    if (state === 'speaking') h.clock.advance(3000);     // "Alpha beta." mid-speech
+    if (state === 'gap') h.clock.advance(3600);          // in the unit gap
+    if (state === 'boundaryPause') h.clock.advance(6200);// in the paragraph pause
+    if (state === 'paused') { h.clock.advance(3000); h.engine.pause(); }
+    // 'countdown': play() at t=0 and no time passes
+  }
+  expect(h.engine.getSnapshot().state).toBe(state);
+  return h;
+}
+
+const CONTROLS = ['play', 'pause', 'resume', 'repeat', 'next', 'back', 'redoParagraph', 'redoChapter', 'jumpToSentence', 'jumpToChapter', 'stop'] as const;
+
+describe('every control in every state', () => {
+  for (const state of STATES) {
+    for (const control of CONTROLS) {
+      it(`${control}() from ${state} is safe`, () => {
+        const h = driveTo(state);
+        switch (control) {
+          case 'play': h.engine.play(); break;
+          case 'pause': h.engine.pause(); break;
+          case 'resume': h.engine.resume(); break;
+          case 'repeat': h.engine.repeat(); break;
+          case 'next': h.engine.next(); break;
+          case 'back': h.engine.back(); break;
+          case 'redoParagraph': h.engine.redoParagraph(); break;
+          case 'redoChapter': h.engine.redoChapter(); break;
+          case 'jumpToSentence': h.engine.jumpToSentence(0, 0, 0); break;
+          case 'jumpToChapter': h.engine.jumpToChapter(0); break;
+          case 'stop': h.engine.stop(); break;
+        }
+        const s = h.engine.getSnapshot();
+        expect(STATES).toContain(s.state);
+        expect(s.remainingMs === null || s.remainingMs >= 0).toBe(true);
+        // let time run on: no crash, no stray timers
+        h.clock.advance(40000);
+        const s2 = h.engine.getSnapshot();
+        expect(STATES).toContain(s2.state);
+      });
+    }
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Pause and resume semantics
+// ---------------------------------------------------------------------------
+
+describe('pause and resume', () => {
+  it('pause during speech cancels the utterance and resume replays the unit', () => {
+    const h = setup(EXAMPLE_SCRIPT, EXAMPLE_A_SETTINGS);
+    h.engine.play();
+    h.clock.advance(3000);            // "Hi there." starts
+    h.engine.pause();
+    expect(h.engine.getSnapshot().state).toBe('paused');
+    expect(h.speaker.calls[0].cancelled).toBe(true);
+    h.clock.advance(5000);            // time passes while paused
+    expect(h.speaker.calls.length).toBe(1);   // nothing new spoken
+    h.engine.resume();
+    expect(h.engine.getSnapshot().state).toBe('speaking');
+    expect(h.speaker.calls.length).toBe(2);
+    expect(h.speaker.calls[1].text).toBe('Hi there.');   // replayed from the start
+  });
+
+  it('pause during gap keeps the position and resume replays the unit just spoken', () => {
+    const h = setup(EXAMPLE_SCRIPT, EXAMPLE_A_SETTINGS);
+    h.engine.play();
+    h.clock.advance(3600);            // "Hi there." ended, gap running (ends 4600)
+    expect(h.engine.getSnapshot().state).toBe('gap');
+    h.engine.pause();
+    expect(h.engine.getSnapshot().state).toBe('paused');
+    h.clock.advance(5000);            // original gap end passes while paused
+    expect(h.speaker.calls.length).toBe(1);  // gap did not resume on its own
+    h.engine.resume();
+    expect(h.speaker.calls.length).toBe(2);
+    expect(h.speaker.calls[1].text).toBe('Hi there.');  // replays the unit just spoken
+    expect(h.engine.getSnapshot().state).toBe('speaking');
+  });
+
+  it('pause during countdown and resume restarts the countdown', () => {
+    const h = setup(EXAMPLE_SCRIPT, EXAMPLE_A_SETTINGS);
+    h.engine.play();
+    h.clock.advance(1000);            // 1 s into the 3 s countdown
+    h.engine.pause();
+    expect(h.engine.getSnapshot().state).toBe('paused');
+    h.engine.resume();
+    expect(h.engine.getSnapshot().state).toBe('countdown');
+    h.clock.advance(2999);
+    expect(h.speaker.calls.length).toBe(0);   // restarted: still counting
+    h.clock.advance(1);
+    expect(h.speaker.calls.length).toBe(1);   // full 3 s from resume
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Rapid controls
+// ---------------------------------------------------------------------------
+
+describe('rapid controls', () => {
+  it('five rapid play() presses from idle start exactly one run', () => {
+    const h = setup(EXAMPLE_SCRIPT, EXAMPLE_A_SETTINGS);
+    for (let i = 0; i < 5; i++) h.engine.play();
+    h.clock.advance(3000);
+    expect(h.speaker.calls.length).toBe(1);
+    expect(h.engine.getSnapshot().state).toBe('speaking');
+  });
+
+  it('five rapid pause() presses stay paused with one replay on resume', () => {
+    const h = setup(EXAMPLE_SCRIPT, EXAMPLE_A_SETTINGS);
+    h.engine.play(); h.clock.advance(3000);
+    for (let i = 0; i < 5; i++) h.engine.pause();
+    expect(h.engine.getSnapshot().state).toBe('paused');
+    h.engine.resume();
+    expect(h.speaker.calls.length).toBe(2);
+    for (let i = 0; i < 5; i++) h.engine.resume();   // extra resumes are no-ops
+    expect(h.speaker.calls.length).toBe(2);
+  });
+
+  it('five rapid repeat() presses replay the unit each time without moving on', () => {
+    const h = setup(EXAMPLE_SCRIPT, EXAMPLE_A_SETTINGS);
+    h.engine.play(); h.clock.advance(3000);
+    const before = h.engine.getSnapshot();
+    for (let i = 0; i < 5; i++) h.engine.repeat();
+    expect(h.speaker.calls.length).toBe(6);           // original + 5 replays
+    expect(h.speaker.calls.every(c => c.text === 'Hi there.')).toBe(true);
+    const after = h.engine.getSnapshot();
+    expect(after.position).toEqual(before.position);  // sentencePlay/item unchanged
+    expect(h.engine.getSnapshot().state).toBe('speaking');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Live settings changes
+// ---------------------------------------------------------------------------
+
+describe('live settings changes', () => {
+  it('speed change mid-speech applies from the next item', () => {
+    const h = setup(EXAMPLE_SCRIPT, EXAMPLE_A_SETTINGS);
+    h.engine.play(); h.clock.advance(3000);
+    h.engine.setSettings({ speed: 1.5 });
+    expect(h.speaker.calls[0].speed).toBe(1.0);          // current item keeps its speed
+    h.clock.advance(600 + 1170 + 1);                     // item ends, matched gap at the new speed, replay speak
+    const next = h.speaker.calls[1];
+    expect(next.speed).toBe(1.5);
+    expect(next.durMs).toBe(400);                        // 2 words at 1.5x
+  });
+
+  it('gapType change mid-speech applies to the next gap', () => {
+    const h = setup(EXAMPLE_SCRIPT, EXAMPLE_A_SETTINGS);
+    h.engine.play(); h.clock.advance(3000);
+    h.engine.setSettings({ gapType: 'fixed', fixedGap: 2.5 });
+    h.clock.advance(600);           // item ends -> gap now fixed
+    expect(statePubs(h, 'gap')[0].remainingMs).toBe(2500);
+  });
+
+  it('sentencePlays change mid-play adds a repeat', () => {
+    const h = setup(EXAMPLE_SCRIPT, { ...EXAMPLE_A_SETTINGS, sentencePlays: 1 });
+    h.engine.play(); h.clock.advance(3000);   // "Hi there." play 1 of 1
+    h.engine.setSettings({ sentencePlays: 2 });
+    h.clock.advance(600 + 1000 + 1);          // gap ends -> now repeats instead of advancing
+    expect(h.speaker.calls.length).toBe(2);
+    expect(h.speaker.calls[1].text).toBe('Hi there.');   // repeated, not the next sentence
+  });
+
+  it('unit change mid-speech restarts the current sentence with the new structure', () => {
+    const h = setup(EXAMPLE_SCRIPT, EXAMPLE_A_SETTINGS);
+    h.engine.play();
+    h.clock.advance(6200);   // speaking "Today I tested three tools," (item 0 of 2)
+    expect(h.speaker.calls[h.speaker.calls.length-1].text).toBe('Today I tested three tools,');
+    h.engine.setSettings({ unit: 'sentence' });
+    expect(h.engine.getSnapshot().state).toBe('speaking');
+    const last = h.speaker.calls[h.speaker.calls.length-1];
+    expect(last.text).toBe('Today I tested three tools, and one of them surprised me.');  // whole sentence now
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Lost, duplicate and late end events
+// ---------------------------------------------------------------------------
+
+describe('lost, duplicate and late end events', () => {
+  it('a late end event after a cancel is ignored', () => {
+    const h = setup(EXAMPLE_SCRIPT, EXAMPLE_A_SETTINGS);
+    h.engine.play(); h.clock.advance(3000);
+    const stale = h.speaker.calls[0];
+    h.engine.pause();
+    stale.events.onEnd();          // late end from the cancelled utterance
+    h.clock.advance(10000);
+    expect(h.engine.getSnapshot().state).toBe('paused');
+    expect(h.speaker.calls.length).toBe(1);
+  });
+
+  it('an end event that arrives twice advances once', () => {
+    const h = setup(EXAMPLE_SCRIPT, EXAMPLE_A_SETTINGS);
+    h.engine.play(); h.clock.advance(3000);
+    const call = h.speaker.calls[0];
+    call.events.onEnd();   // first (manual, early)
+    call.events.onEnd();   // duplicate — must be ignored
+    h.clock.advance(1001); // gap (1000) ends -> replay starts (replay ends at 4600)
+    // the duplicate advanced nothing: one gap so far, one replay speak
+    expect(statePubs(h, 'gap').length).toBe(1);
+    expect(h.speaker.calls.length).toBe(2);
+    expect(h.speaker.calls[1].text).toBe('Hi there.');
+  });
+
+  it('a lost end event retries once and then goes to the error state', () => {
+    const h = setup(EXAMPLE_SCRIPT, EXAMPLE_A_SETTINGS, 'stuck');
+    h.engine.play();
+    h.clock.advance(3000);                 // "Hi there." starts (no end ever)
+    const timeout = itemTimeoutMs(2, 1.0); // 8000 ms for 2 words at speed 1
+    h.clock.advance(timeout - 1);
+    expect(h.speaker.calls.length).toBe(1);          // not yet
+    expect(h.engine.getSnapshot().state).toBe('speaking');
+    h.clock.advance(1);                              // timeout fires
+    expect(h.speaker.calls.length).toBe(2);          // retried once
+    expect(h.speaker.calls[1].text).toBe('Hi there.');
+    expect(h.speaker.calls[0].cancelled).toBe(true);
+    expect(h.engine.getSnapshot().state).toBe('speaking');
+    h.clock.advance(timeout);               // retry also times out
+    expect(h.engine.getSnapshot().state).toBe('error');
+    const snap = h.engine.getSnapshot();
+    expect(snap.error).toBeTruthy();
+  });
+
+  it('a speaker error goes straight to the error state without retry', () => {
+    const h = setup(EXAMPLE_SCRIPT, EXAMPLE_A_SETTINGS, 'error');
+    h.engine.play();
+    h.clock.advance(3000 + 600);   // "Hi there." errors at its end time
+    expect(h.engine.getSnapshot().state).toBe('error');
+    expect(h.speaker.calls.length).toBe(1);   // no retry for speaker errors
+    expect(h.engine.getSnapshot().error).toBeTruthy();
+  });
+
+  it('after an error, resume retries and playback recovers', () => {
+    const h = setup(EXAMPLE_SCRIPT, EXAMPLE_A_SETTINGS, 'stuck');
+    h.engine.play();
+    h.clock.advance(3000 + 8000 + 8000);   // two lost timeouts -> error
+    expect(h.engine.getSnapshot().state).toBe('error');
+    h.speaker.mode = 'auto';               // the voice recovers
+    h.engine.resume();
+    expect(h.engine.getSnapshot().state).toBe('speaking');
+    h.clock.advance(34000);
+    expect(h.engine.getSnapshot().state).toBe('finished');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Edge scripts
+// ---------------------------------------------------------------------------
+
+describe('edge scripts', () => {
+  it('empty script finishes immediately', () => {
+    const h = setup('', EXAMPLE_A_SETTINGS);
+    h.engine.play();
+    expect(h.engine.getSnapshot().state).toBe('finished');
+    expect(h.speaker.calls.length).toBe(0);
+  });
+
+  it('whitespace-only script finishes immediately', () => {
+    const h = setup('   \n\n  ', EXAMPLE_A_SETTINGS);
+    h.engine.play();
+    expect(h.engine.getSnapshot().state).toBe('finished');
+    expect(h.speaker.calls.length).toBe(0);
+  });
+
+  it('one-word script plays and finishes', () => {
+    const h = setup('Hello.', { ...EXAMPLE_A_SETTINGS, sentencePlays: 1 });
+    h.engine.play();
+    h.clock.advance(34000);
+    expect(h.speaker.calls.length).toBe(1);
+    expect(h.speaker.calls[0].text).toBe('Hello.');
+    expect(h.engine.getSnapshot().state).toBe('finished');
+  });
+
+  it('directions-only script finishes immediately', () => {
+    const h = setup('[hold up phone]', EXAMPLE_A_SETTINGS);
+    h.engine.play();
+    expect(h.engine.getSnapshot().state).toBe('finished');
+    expect(h.speaker.calls.length).toBe(0);
+  });
+
+  it('directions paragraph between speakable paragraphs adds no pause', () => {
+    const h = setup(`# A
+Hello there.
+
+[clap]
+
+# B
+Bye now.`, { ...EXAMPLE_A_SETTINGS, sentencePlays: 1 });
+    h.engine.play();
+    h.clock.advance(34000);
+
+    const allSpeaks = speaks(h);
+    expect(allSpeaks.length).toBe(2);
+    expect(allSpeaks[0].text).toBe('Hello there.');
+    expect(allSpeaks[1].text).toBe('Bye now.');
+    expect(h.engine.getSnapshot().state).toBe('finished');
+  });
+
+  it('directions sentence within a paragraph is skipped', () => {
+    // A direction on its own line is its own sentence and is skipped with no pause.
+    // (An inline direction inside a sentence stays part of that sentence and is
+    // simply stripped from the spoken text — see the parser tests.)
+    const h = setup(`# C
+Hello there.
+[clap]
+Bye now.`, { ...EXAMPLE_A_SETTINGS, sentencePlays: 1 });
+    h.engine.play();
+    h.clock.advance(34000);
+
+    const allSpeaks = speaks(h);
+    expect(allSpeaks.length).toBe(2);
+    expect(allSpeaks[0].text).toBe('Hello there.');
+    expect(allSpeaks[1].text).toBe('Bye now.');
+    expect(h.engine.getSnapshot().state).toBe('finished');
+  });
+
+  it('empty chapter is skipped', () => {
+    const h = setup(`# Intro
+
+# Body
+Hello there.`, { ...EXAMPLE_A_SETTINGS, sentencePlays: 1 });
+    h.engine.play();
+    h.clock.advance(34000);
+
+    const allSpeaks = speaks(h);
+    expect(allSpeaks.length).toBe(1);
+    expect(allSpeaks[0].text).toBe('Hello there.');
+    expect(h.engine.getSnapshot().state).toBe('finished');
+  });
+});

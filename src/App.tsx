@@ -3,7 +3,7 @@ import { parseScript } from './parser';
 import { sentenceSpeechItems } from './speechItems';
 import type { Chapter, Paragraph, Sentence } from './parser';
 
-const EXAMPLE_SCRIPT = `# Intro
+export const EXAMPLE_SCRIPT = `# Intro
 Hi there. Today I tested three tools, and one of them surprised me.
 
 Let's start.
@@ -112,9 +112,9 @@ export default function App() {
       <section style={{ flex: 1, minWidth: 0 }}>
         <h1 style={{ marginTop: 0 }}>Audio Teleprompter</h1>
         <p>
-          Script split preview — no speech or playback yet. Paste a script on
-          the left; chapters, paragraphs, sentences and phrase breaks appear
-          on the right.
+          Script split preview. Paste a script on the left; chapters,
+          paragraphs, sentences and phrase breaks appear on the right.
+          Playback runs on the <a href="/debug">playback test page</a>.
         </p>
         <label htmlFor="script">Script</label>
         <br />
