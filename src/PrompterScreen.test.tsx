@@ -241,6 +241,14 @@ describe('PrompterScreen', () => {
     expect(html).toContain('Replay 2 of 2');
   });
 
+  it('never shows a replay count above 2', () => {
+    const html = renderToStaticMarkup(
+      <PrompterScreen {...baseProps} snapshot={listeningSnap('try-again', 3)} />,
+    );
+    expect(html).toContain('Replay 2 of 2');
+    expect(html).not.toContain('Replay 3 of 2');
+  });
+
   // --- Prompt 7: the optional take log ------------------------------------
 
   it('shows the mark buttons and the current mark only while the take log is on', () => {

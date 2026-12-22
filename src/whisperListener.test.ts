@@ -390,6 +390,11 @@ describe('WhisperListener', () => {
     const errors = handlers.log.filter((l) => l.startsWith('error:'));
     expect(errors.length).toBe(1);
     expect(errors[0]).toContain('could not be recognised');
+    // Recognition failure pauses the engine, where Accept does nothing: the
+    // message must name what works (Resume) and the timed-gap exit.
+    expect(errors[0]).not.toContain('Press Accept');
+    expect(errors[0]).toContain('Resume');
+    expect(errors[0]).toContain('timed gap');
   });
 
   it('keeps all words from two bursts in order (a stumble and a restart)', async () => {

@@ -992,6 +992,85 @@ describe('Follow my voice: the listening state', () => {
     expect(h.engine.getSnapshot().state).toBe('speaking');
   });
 
+  it('words: a result arriving during a new burst does not start a replay timer', () => {
+    const h = setupFollow(FOX_SCRIPT, FOLLOW_WORDS);
+    firstListening(h);
+    const call = h.listener.active!;
+    // First half of the line, then a 400 ms breath, then another burst.
+    call.handlers.onSpeechStart();
+    call.handlers.onSpeechEnd();
+    h.clock.advance(400);
+    call.handlers.onSpeechStart();
+    h.clock.advance(100);
+    // The first result arrives 500 ms after the first half ended — while the
+    // user is speaking the second burst.
+    call.handlers.onWords(['the', 'quick']);
+    expect(h.engine.getSnapshot().state).toBe('listening');
+    h.clock.advance(4500); // still speaking; passed noWordsTimeout and wordsQuiet
+    expect(h.engine.getSnapshot().state).toBe('listening');
+    expect(h.speaker.calls.length).toBe(1); // the app must not speak over the user
+    expect(h.engine.getSnapshot().listening?.phase).toBe('your-turn');
+    expect(h.engine.getSnapshot().listening?.checking).toBe(false);
+
+    // Only after the user stops can the line be heard.
+    call.handlers.onWords([
+      'the',
+      'quick',
+      'brown',
+      'fox',
+      'jumps',
+      'over',
+      'the',
+      'lazy',
+      'dog',
+    ]);
+    call.handlers.onSpeechEnd();
+    h.clock.advance(600);
+    expect(h.engine.getSnapshot().listening?.phase).toBe('heard');
+  });
+
+  it('words: an empty result while speaking does not start a replay timer', () => {
+    const h = setupFollow(FOX_SCRIPT, FOLLOW_WORDS);
+    firstListening(h);
+    const call = h.listener.active!;
+    call.handlers.onSpeechStart();
+    call.handlers.onSpeechEnd();
+    call.handlers.onWordsPending?.(true);
+    h.clock.advance(400);
+    call.handlers.onSpeechStart(); // a new burst begins
+    h.clock.advance(100);
+    call.handlers.onWordsPending?.(false); // no result; while still speaking
+    h.clock.advance(10000);
+    expect(h.engine.getSnapshot().state).toBe('listening');
+    expect(h.speaker.calls.length).toBe(1);
+    expect(h.engine.getSnapshot().listening?.phase).toBe('your-turn');
+  });
+
+  it('keeps the replay counter at two when replays are exhausted', () => {
+    const h = setupFollow(EXAMPLE_SCRIPT, FOLLOW_A);
+    firstListening(h);
+    h.clock.advance(8700);
+    h.clock.advance(8700);
+    h.clock.advance(8700);
+    const s = h.engine.getSnapshot();
+    expect(s.state).toBe('listening');
+    expect(s.listening?.phase).toBe('try-again');
+    expect(s.listening?.replays).toBe(2); // never "Replay 3 of 2"
+  });
+
+  it('a successful Resume clears the old microphone error', () => {
+    const h = setupFollow(EXAMPLE_SCRIPT, FOLLOW_A);
+    firstListening(h);
+    const call = h.listener.active!;
+    call.handlers.onError('The microphone module failed.');
+    expect(h.engine.getSnapshot().state).toBe('paused');
+    expect(h.engine.getSnapshot().error).not.toBeNull();
+    h.engine.resume();
+    const s = h.engine.getSnapshot();
+    expect(s.state).toBe('speaking');
+    expect(s.error).toBeNull();
+  });
+
   it('survives a long hesitation mid-line: the silence clock waits for the speaker', () => {
     const h = setupFollow(EXAMPLE_SCRIPT, FOLLOW_A);
     firstListening(h);

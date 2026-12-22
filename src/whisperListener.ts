@@ -295,7 +295,7 @@ export class WhisperListener extends BrowserListener {
           if (!this.sessionReported) {
             this.sessionReported = true;
             handlers.onError(
-              'The line could not be recognised. Press Accept to continue, or switch to a timed gap.',
+              'The line could not be recognised. Press Resume to try again, or switch to a timed gap.',
             );
           }
           this.burstQueue = [];

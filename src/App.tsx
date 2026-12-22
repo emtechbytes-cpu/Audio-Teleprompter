@@ -313,6 +313,8 @@ export default function App() {
   const recorderRef = useRef<TakeRecorder | null>(null);
   const beepRef = useRef<SyncBeep | null>(null);
   const flashTimerRef = useRef<number | null>(null);
+  // Guards the async microphone reopen on Start from a double click.
+  const micOpeningRef = useRef(false);
 
   const speechSupported =
     typeof window !== 'undefined' && typeof window.speechSynthesis !== 'undefined';
@@ -416,21 +418,26 @@ export default function App() {
     setMicMessage(e instanceof Error ? e.message : 'The microphone could not start.');
   };
 
+  const refreshMicDevices = async (listener: WhisperListener): Promise<void> => {
+    const raw = await listener.listDevices();
+    setMicDevices(
+      raw
+        .filter((d) => d.kind === 'audioinput')
+        .map((d) => ({
+          deviceId: d.deviceId,
+          label: d.label || 'Microphone',
+          bluetooth: isBluetoothMic(d.label || ''),
+        })),
+    );
+  };
+
   const handleMicEnable = async (): Promise<void> => {
     setMicStatus('asking');
     setMicMessage(null);
     try {
-      await getListener().open(micDeviceId ?? undefined);
-      const raw = await getListener().listDevices();
-      setMicDevices(
-        raw
-          .filter((d) => d.kind === 'audioinput')
-          .map((d) => ({
-            deviceId: d.deviceId,
-            label: d.label || 'Microphone',
-            bluetooth: isBluetoothMic(d.label || ''),
-          })),
-      );
+      const listener = getListener();
+      await listener.open(micDeviceId ?? undefined);
+      await refreshMicDevices(listener);
       setMicStatus('open');
     } catch (e) {
       micFail(e);
@@ -715,7 +722,7 @@ export default function App() {
     writeBeepDeviceId(browserTinyStore(), deviceId);
   };
 
-  const handleStart = (resumePosition?: StoredPosition | null): void => {
+  const handleStart = async (resumePosition?: StoredPosition | null): Promise<void> => {
     setStartError(null);
     setVoicePreviewError(null);
     previewRef.current?.cancel();
@@ -737,6 +744,35 @@ export default function App() {
     if (speaker === null) {
       setStartError(SPEECH_NOT_READY_TEXT);
       return;
+    }
+    // Prompt 4 fix: Stop closes the microphone so nothing keeps listening.
+    // When starting in Follow my voice, reopen the same microphone and wait
+    // until it is ready before the countdown begins.
+    if (settings.mode === 'echo' && settings.gapType === 'follow') {
+      const listener = getListener();
+      if (!listener.isOpen) {
+        if (micOpeningRef.current) return;
+        micOpeningRef.current = true;
+        // Unlock audio inside the Start gesture, before the awaited open.
+        ensureTone().resume();
+        if (takeLogEnabled) ensureBeep().resume();
+        setMicStatus('asking');
+        setMicMessage(null);
+        try {
+          await listener.open(micDeviceId ?? undefined);
+          await refreshMicDevices(listener);
+          setMicStatus('open');
+          setMicMessage(null);
+        } catch (e) {
+          micFail(e);
+          return;
+        } finally {
+          micOpeningRef.current = false;
+        }
+      } else if (micStatus !== 'open') {
+        setMicStatus('open');
+        setMicMessage(null);
+      }
     }
     disposeSession();
     // Prompt 7: discard any unfinished log from a previous run silently, so
@@ -922,7 +958,7 @@ export default function App() {
     const pending = pendingContinue;
     setPendingContinue(null);
     if (pending === null) return;
-    handleStart(pending.position);
+    void handleStart(pending.position);
   };
 
   const handleStartOver = (): void => {
@@ -1436,7 +1472,7 @@ export default function App() {
         voicePreviewError={voicePreviewError}
         startError={startError}
         hasPausedSession={hasPausedSession}
-        onStart={() => handleStart()}
+        onStart={() => void handleStart()}
         onResume={handleResume}
         mic={micState}
         onMicEnable={() => void handleMicEnable()}

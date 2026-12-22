@@ -396,7 +396,7 @@ export default function PrompterScreen(props: PrompterScreenProps) {
             )}
             {listening.replays > 0 && listening.phase !== 'heard' && (
               <span className="listening-replays">
-                Replay {listening.replays} of 2 — the app will not skip ahead
+                Replay {Math.min(2, listening.replays)} of 2 — the app will not skip ahead
               </span>
             )}
             <button type="button" className="btn btn-big btn-accent btn-accept" onClick={onAccept}>

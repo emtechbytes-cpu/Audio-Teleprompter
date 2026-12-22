@@ -361,6 +361,8 @@ export class PlaybackEngine {
   private listenWordsPending = false;
   /** Shown on the prompter as "Checking...". */
   private listenChecking = false;
+  /** True from the listener's speech start until its speech end. */
+  private listenSpeakingNow = false;
   /** Generous cap on waiting for a pending recogniser result. */
   private listenMaxWaitTimerId: number | null = null;
 
@@ -507,6 +509,9 @@ export class PlaybackEngine {
       return;
     }
     if (this.state !== 'paused') return;
+    // A successful Resume clears any error left by the microphone/recogniser
+    // failure that paused playback; the next error will set a fresh one.
+    this.errorMessage = null;
     if (this.pausedFrom === 'countdown') {
       this.interrupt();
       this.state = 'countdown';
@@ -1039,6 +1044,7 @@ export class PlaybackEngine {
     this.listenPhase = 'your-turn';
     this.listenWordsPending = false;
     this.listenChecking = false;
+    this.listenSpeakingNow = false;
     this.clearListenTimers();
     this.state = 'listening';
     if (this.listener === null) {
@@ -1058,6 +1064,7 @@ export class PlaybackEngine {
         onSpeechStart: () => {
           if (stale()) return;
           this.listenSpeechStarted = true;
+          this.listenSpeakingNow = true;
           // The "say nothing" and "quiet beat" clocks no longer apply while
           // the user is speaking; a new burst cancels any pending decision.
           if (this.listenSilenceTimerId !== null) {
@@ -1071,6 +1078,7 @@ export class PlaybackEngine {
         },
         onSpeechEnd: () => {
           if (stale()) return;
+          this.listenSpeakingNow = false;
           if (!this.listenSpeechStarted) return; // nothing was said
           this.armListenEvaluateTimer(run, attempt);
         },
@@ -1181,6 +1189,10 @@ export class PlaybackEngine {
       this.clock.clearTimeout(this.listenQuietTimerId);
       this.listenQuietTimerId = null;
     }
+    // While the user is speaking there is no quiet beat to measure: results
+    // that arrive mid-burst must wait until onSpeechEnd() decides. Otherwise
+    // a slow result could start a replay timer that fires over the speaker.
+    if (this.listenSpeakingNow) return;
     const wordsMode = this.settings.howItChecks === 'words';
     if (wordsMode && this.listenWordsPending) {
       // The recogniser has not answered yet: never count that time as "no
@@ -1197,6 +1209,7 @@ export class PlaybackEngine {
     this.listenQuietTimerId = this.clock.setTimeout(() => {
       if (run !== this.runId || attempt !== this.listenAttempt) return;
       this.listenQuietTimerId = null;
+      if (this.listenSpeakingNow) return; // onSpeechEnd will decide instead
       if (!wordsMode || this.wordsEnough()) {
         this.markHeard();
       } else {
@@ -1211,10 +1224,12 @@ export class PlaybackEngine {
    * Accept" and never moves on by itself.
    */
   private armListenMaxWait(run: number, attempt: number): void {
+    if (this.listenSpeakingNow) return; // decided after the burst ends
     if (this.listenMaxWaitTimerId !== null) return;
     this.listenMaxWaitTimerId = this.clock.setTimeout(() => {
       if (run !== this.runId || attempt !== this.listenAttempt) return;
       this.listenMaxWaitTimerId = null;
+      if (this.listenSpeakingNow) return; // onSpeechEnd re-arms the wait
       this.listenWordsPending = false;
       this.listenChecking = false;
       this.clearListenTimers();
@@ -1244,6 +1259,7 @@ export class PlaybackEngine {
     this.stopListenHardware();
     this.listenWordsPending = false;
     this.listenChecking = false;
+    this.listenSpeakingNow = false;
     this.listenPhase = 'heard';
     this.publish();
     const run = this.runId;
@@ -1262,13 +1278,15 @@ export class PlaybackEngine {
    * skips ahead on its own.
    */
   private replayOrGiveUp(): void {
-    this.listenReplays += 1;
-    if (this.listenReplays > MAX_LISTEN_REPLAYS) {
+    if (this.listenReplays >= MAX_LISTEN_REPLAYS) {
       this.clearListenTimers();
+      this.listenWordsPending = false;
+      this.listenChecking = false;
       this.listenPhase = 'try-again';
       this.publish();
       return;
     }
+    this.listenReplays += 1;
     const pos = this.position;
     if (pos === null) {
       this.onUnitComplete();
@@ -1292,6 +1310,7 @@ export class PlaybackEngine {
     this.stopListenHardware();
     this.listenWordsPending = false;
     this.listenChecking = false;
+    this.listenSpeakingNow = false;
     this.pausedFrom = 'listening';
     this.errorMessage =
       `${reason} Playback is paused. To continue without the microphone, switch the gap type to ` +
@@ -1320,6 +1339,7 @@ export class PlaybackEngine {
     this.listenPhase = 'your-turn';
     this.listenWordsPending = false;
     this.listenChecking = false;
+    this.listenSpeakingNow = false;
     this.listenExpected = '';
   }
 
