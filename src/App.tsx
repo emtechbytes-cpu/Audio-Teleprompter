@@ -431,17 +431,40 @@ export default function App() {
     );
   };
 
-  const handleMicEnable = async (): Promise<void> => {
+  /**
+   * Make sure the Follow-my-voice microphone is open, reopening the same
+   * device. This asks for permission when it was never granted (first use or
+   * after a reload). Returns true only when the microphone is ready.
+   */
+  const ensureMicOpen = async (): Promise<boolean> => {
+    const listener = getListener();
+    if (listener.isOpen) {
+      if (micStatus !== 'open') {
+        setMicStatus('open');
+        setMicMessage(null);
+      }
+      return true;
+    }
+    if (micOpeningRef.current) return false;
+    micOpeningRef.current = true;
     setMicStatus('asking');
     setMicMessage(null);
     try {
-      const listener = getListener();
       await listener.open(micDeviceId ?? undefined);
       await refreshMicDevices(listener);
       setMicStatus('open');
+      setMicMessage(null);
+      return true;
     } catch (e) {
       micFail(e);
+      return false;
+    } finally {
+      micOpeningRef.current = false;
     }
+  };
+
+  const handleMicEnable = async (): Promise<void> => {
+    await ensureMicOpen();
   };
 
   const handleMicDeviceChange = async (deviceId: string): Promise<void> => {
@@ -746,33 +769,15 @@ export default function App() {
       return;
     }
     // Prompt 4 fix: Stop closes the microphone so nothing keeps listening.
-    // When starting in Follow my voice, reopen the same microphone and wait
-    // until it is ready before the countdown begins.
+    // When starting in Follow my voice, reopen the same microphone (asking
+    // for permission on first use or after a reload) and wait until it is
+    // ready before the countdown begins. If it still cannot open, stay on
+    // the script screen instead of starting a session that pauses at once.
     if (settings.mode === 'echo' && settings.gapType === 'follow') {
-      const listener = getListener();
-      if (!listener.isOpen) {
-        if (micOpeningRef.current) return;
-        micOpeningRef.current = true;
-        // Unlock audio inside the Start gesture, before the awaited open.
-        ensureTone().resume();
-        if (takeLogEnabled) ensureBeep().resume();
-        setMicStatus('asking');
-        setMicMessage(null);
-        try {
-          await listener.open(micDeviceId ?? undefined);
-          await refreshMicDevices(listener);
-          setMicStatus('open');
-          setMicMessage(null);
-        } catch (e) {
-          micFail(e);
-          return;
-        } finally {
-          micOpeningRef.current = false;
-        }
-      } else if (micStatus !== 'open') {
-        setMicStatus('open');
-        setMicMessage(null);
-      }
+      // Unlock audio inside the Start gesture, before the awaited open.
+      ensureTone().resume();
+      if (takeLogEnabled) ensureBeep().resume();
+      if (!(await ensureMicOpen())) return;
     }
     disposeSession();
     // Prompt 7: discard any unfinished log from a previous run silently, so
@@ -812,13 +817,39 @@ export default function App() {
     void wakeLockRef.current?.acquire();
   };
 
-  const handleResume = (): void => {
+  /**
+   * Resume a paused/error session. In Follow my voice, first make sure the
+   * microphone is open (again), so Resume never lands straight back in a
+   * "microphone is not open" pause. Returns true when playback resumed.
+   */
+  const resumeFromPause = async (): Promise<boolean> => {
+    const engine = engineRef.current;
+    if (engine === null) return false;
+    const state = engine.getSnapshot().state;
+    if (state !== 'paused' && state !== 'error') return false;
+    if (settings.mode === 'echo' && settings.gapType === 'follow') {
+      ensureTone().resume();
+      if (!(await ensureMicOpen())) return false;
+    }
+    // Stop/reload may have disposed the session while permission was opening.
+    if (engineRef.current !== engine) return false;
+    const after = engine.getSnapshot().state;
+    if (after !== 'paused' && after !== 'error') return false;
+    prepareLogForResume();
+    engine.resume();
+    return true;
+  };
+
+  const handleResume = async (): Promise<void> => {
     const engine = engineRef.current;
     if (engine === null) return;
     ensureTone().resume();
-    prepareLogForResume();
-    engine.resume();
-    setScreen('prompter');
+    if (await resumeFromPause()) setScreen('prompter');
+  };
+
+  /** Prompter microphone-error button: open the mic, then resume/retry. */
+  const handleTurnOnMicAndResume = async (): Promise<void> => {
+    await resumeFromPause();
   };
 
   const handleStop = (): void => {
@@ -1050,15 +1081,13 @@ export default function App() {
     ) {
       engine.pause();
     } else if (state === 'paused') {
-      prepareLogForResume();
-      engine.resume();
+      void resumeFromPause();
     } else if (state === 'finished') {
       // Play again is a fresh run: log it from its own sync beep.
       if (takeLogEnabled) startTakeLogSession();
       engine.play();
     } else if (state === 'error') {
-      prepareLogForResume();
-      engine.resume();
+      void resumeFromPause();
     }
   };
 
@@ -1432,6 +1461,8 @@ export default function App() {
           onAccept={handleAccept}
           latencyMs={lastLatency}
           onUseTimedGap={handleUseTimedGap}
+          onTurnOnMicAndResume={() => void handleTurnOnMicAndResume()}
+          micError={micStatus === 'refused' ? micMessage : null}
           takeLogEnabled={takeLogEnabled}
           currentMark={currentTakeMark}
           onMarkGood={() => markTake('good')}
@@ -1473,7 +1504,7 @@ export default function App() {
         startError={startError}
         hasPausedSession={hasPausedSession}
         onStart={() => void handleStart()}
-        onResume={handleResume}
+        onResume={() => void handleResume()}
         mic={micState}
         onMicEnable={() => void handleMicEnable()}
         onMicDeviceChange={(id) => void handleMicDeviceChange(id)}

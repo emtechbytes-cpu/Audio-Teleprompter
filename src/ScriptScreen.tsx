@@ -458,10 +458,14 @@ export default function ScriptScreen(props: ScriptScreenProps) {
                       Waiting for permission — allow microphone access in the browser.
                     </p>
                   ) : (
-                    <p className="hint problem">
-                      {mic.message ?? 'The microphone was refused.'} You can still start, but
-                      the app will pause and offer to switch to a timed gap.
-                    </p>
+                    <>
+                      <p className="hint problem">
+                        {mic.message ?? 'The microphone was refused.'}
+                      </p>
+                      <button type="button" className="btn" onClick={onMicEnable}>
+                        Turn on the microphone
+                      </button>
+                    </>
                   )}
                 </div>
               ) : (

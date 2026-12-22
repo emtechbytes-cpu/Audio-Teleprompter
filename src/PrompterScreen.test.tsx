@@ -319,4 +319,35 @@ describe('PrompterScreen', () => {
     expect(html).toContain('Microphone problem.');
     expect(html).toContain('Use timed gaps instead');
   });
+
+  it('offers Turn on microphone and resume for a microphone error', () => {
+    const paused = renderToStaticMarkup(
+      <PrompterScreen
+        {...baseProps}
+        settings={{ ...DEFAULT_SETTINGS, gapType: 'follow' }}
+        onUseTimedGap={() => {}}
+        onTurnOnMicAndResume={() => {}}
+        micError="Permission was denied."
+        snapshot={snap({
+          state: 'paused',
+          error: 'The microphone was disconnected. Playback is paused.',
+        })}
+      />,
+    );
+    expect(paused).toContain('Turn on microphone and resume');
+    expect(paused).toContain('Permission was denied.');
+
+    const errored = renderToStaticMarkup(
+      <PrompterScreen
+        {...baseProps}
+        settings={{ ...DEFAULT_SETTINGS, gapType: 'follow' }}
+        onTurnOnMicAndResume={() => {}}
+        snapshot={snap({
+          state: 'error',
+          error: 'No microphone is available for Follow my voice.',
+        })}
+      />,
+    );
+    expect(errored).toContain('Turn on microphone and resume');
+  });
 });

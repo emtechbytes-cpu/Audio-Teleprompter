@@ -60,6 +60,25 @@ describe('ScriptScreen take-log settings', () => {
     expect(html).toContain('clap once');
   });
 
+  it('offers Turn on the microphone again after a microphone refusal', () => {
+    const html = renderToStaticMarkup(
+      <ScriptScreen
+        {...baseProps}
+        settings={{ ...DEFAULT_SETTINGS, gapType: 'follow' }}
+        mic={{
+          status: 'refused',
+          message: 'The microphone was refused. Allow microphone access for this page.',
+          devices: [],
+          selectedDeviceId: null,
+          checkRunning: false,
+          checkResult: null,
+        }}
+      />,
+    );
+    expect(html).toContain('The microphone was refused.');
+    expect(html).toContain('Turn on the microphone');
+  });
+
   it('tells the user to clap when the browser cannot switch outputs', () => {
     const html = renderToStaticMarkup(
       <ScriptScreen

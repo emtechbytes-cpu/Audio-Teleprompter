@@ -52,6 +52,13 @@ export interface PrompterScreenProps {
    */
   latencyMs?: number | null;
   /**
+   * Follow-my-voice microphone recovery: reopen the microphone (same device)
+   * and resume the paused/error session.
+   */
+  onTurnOnMicAndResume?(): void;
+  /** A microphone reopen failure to show alongside the engine's error. */
+  micError?: string | null;
+  /**
    * Prompt 7: take-log controls. Optional so existing callers and tests keep
    * compiling and, with the log off, nothing extra is shown.
    */
@@ -229,6 +236,8 @@ export default function PrompterScreen(props: PrompterScreenProps) {
     onAccept,
     onUseTimedGap,
     latencyMs,
+    onTurnOnMicAndResume,
+    micError,
     takeLogEnabled,
     currentMark,
     onMarkGood,
@@ -416,9 +425,23 @@ export default function PrompterScreen(props: PrompterScreenProps) {
         <div className="prompter-error" role="alert">
           <strong>{settings.gapType === 'follow' ? 'Microphone problem.' : 'Speech problem.'}</strong>{' '}
           {snapshot.error} Press Repeat to try this piece again, or Stop to go back to your script.
+          {micError !== undefined && micError !== null && (
+            <p className="hint problem" role="alert">
+              {micError}
+            </p>
+          )}
           {settings.gapType === 'follow' && (
             <>
               {' '}
+              {onTurnOnMicAndResume !== undefined && (
+                <button
+                  type="button"
+                  className="btn btn-accent"
+                  onClick={onTurnOnMicAndResume}
+                >
+                  Turn on microphone and resume
+                </button>
+              )}{' '}
               <button type="button" className="btn btn-secondary" onClick={onUseTimedGap}>
                 Use timed gaps instead
               </button>
@@ -429,9 +452,23 @@ export default function PrompterScreen(props: PrompterScreenProps) {
       {snapshot.state === 'paused' && snapshot.error !== null && (
         <div className="prompter-error" role="alert">
           <strong>Microphone problem.</strong> {snapshot.error}
+          {micError !== undefined && micError !== null && (
+            <p className="hint problem" role="alert">
+              {micError}
+            </p>
+          )}
           {settings.gapType === 'follow' && (
             <>
               {' '}
+              {onTurnOnMicAndResume !== undefined && (
+                <button
+                  type="button"
+                  className="btn btn-accent"
+                  onClick={onTurnOnMicAndResume}
+                >
+                  Turn on microphone and resume
+                </button>
+              )}{' '}
               <button type="button" className="btn btn-secondary" onClick={onUseTimedGap}>
                 Use timed gaps instead
               </button>
