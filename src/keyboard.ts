@@ -11,7 +11,8 @@ export type ShortcutAction =
   | 'redoParagraph'
   | 'redoChapter'
   | 'escape'
-  | 'help';
+  | 'help'
+  | 'accept';
 
 /**
  * Returns true if the event target is a text input field (input, textarea,
@@ -28,9 +29,11 @@ export function isTextField(target: unknown): boolean {
 
 /**
  * Maps a keyboard event key to a shortcut action. Returns null if the key
- * is not a recognized shortcut.
+ * is not a recognized shortcut. `listening` is true while the engine is in
+ * the listening state: Page Down then means Accept (brief), and Enter is
+ * always Accept.
  */
-export function shortcutAction(key: string): ShortcutAction | null {
+export function shortcutAction(key: string, listening = false): ShortcutAction | null {
   switch (key) {
     case ' ':
       return 'pauseResume';
@@ -50,7 +53,10 @@ export function shortcutAction(key: string): ShortcutAction | null {
     case 'Escape':
       return 'escape';
     case 'PageDown':
-      return 'next';
+      // While listening, Page Down accepts the line (brief); otherwise Next.
+      return listening ? 'accept' : 'next';
+    case 'Enter':
+      return 'accept';
     case 'PageUp':
       return 'repeat';
     case '?':
@@ -85,7 +91,8 @@ export const SHORTCUTS: ReadonlyArray<{ keys: string; action: string }> = [
   { keys: 'R', action: 'Repeat the current piece' },
   { keys: 'P', action: 'Redo the paragraph' },
   { keys: 'C', action: 'Redo the chapter' },
-  { keys: 'Page down', action: 'Next piece (also sent by presentation clickers)' },
+  { keys: 'Page down', action: 'Accept while listening, otherwise Next piece (also sent by presentation clickers)' },
+  { keys: 'Enter', action: 'Accept the current line while listening' },
   { keys: 'Page up', action: 'Repeat the current piece (also sent by presentation clickers)' },
   { keys: 'Escape', action: 'Pause, then leave for the script' },
   { keys: '?', action: 'Show or hide this list' },

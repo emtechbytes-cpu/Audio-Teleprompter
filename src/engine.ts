@@ -26,6 +26,8 @@
 import type { Chapter } from './parser';
 import type { PromptMode, PauseUnit } from './speechItems';
 import { sentenceSpeechItems } from './speechItems';
+import { matchLine } from './wordMatch';
+import type { Strictness, WordMatchResult } from './wordMatch';
 
 // ---------------------------------------------------------------------------
 // Injected dependencies (SPEC section 9; idea kept, names as in the brief)
@@ -47,6 +49,39 @@ export interface Clock {
   clearTimeout(id: number): void;
 }
 
+/**
+ * The microphone side of the engine (Prompt 4, "Follow my voice"), injected
+ * beside Speaker and Clock so tests can use a fake one (SPEC section 9).
+ *
+ * The listener reports what happens at the microphone; every timeout and
+ * every decision stays in the engine, on the injected Clock. The listener
+ * must not record or store audio (brief: "Do not save recordings").
+ */
+export interface ListenerHandlers {
+  /** The user started speaking. */
+  onSpeechStart(): void;
+  /** The user stopped speaking. */
+  onSpeechEnd(): void;
+  /** Words recognised so far for the expected line ("Check my words" mode). */
+  onWords(words: string[]): void;
+  /** Current microphone level, 0 to 1, for the level meter. */
+  onLevel(level: number): void;
+  /** The microphone is gone mid-session (unplugged, permission revoked). */
+  onDeviceLost(reason: string): void;
+  /** Listening could not start, or failed. */
+  onError(message: string): void;
+}
+
+export interface Listener {
+  /**
+   * Start listening for the user to repeat `expectedText`. Returns a handle
+   * whose stop() ends listening immediately: events must not fire after it.
+   * The engine also guards every callback with its run number and the
+   * listen attempt, so late results from an earlier line are ignored.
+   */
+  listen(expectedText: string, handlers: ListenerHandlers): { stop(): void };
+}
+
 // ---------------------------------------------------------------------------
 // Settings (SPEC section 4) and published state
 // ---------------------------------------------------------------------------
@@ -57,7 +92,7 @@ export interface PlaybackSettings {
   unit: PauseUnit;
   /** Longest phrase in words (5 to 20; clamped by the splitter). */
   longestPhrase: number;
-  gapType: 'match' | 'fixed';
+  gapType: 'match' | 'fixed' | 'follow';
   /** Gap multiplier for "Match my line" (0.5 to 3.0). */
   gapMultiplier: number;
   /** Shortest gap, in seconds (0 to 5). */
@@ -79,6 +114,18 @@ export interface PlaybackSettings {
   speed: number;
   /** Countdown, in seconds (0 to 10). */
   countdown: number;
+  /** Prompt 4, "Follow my voice": how the app decides the line was said. */
+  howItChecks: 'finish' | 'words';
+  /** Prompt 4, "Check my words": how much of the line must be heard. */
+  strictness: Strictness;
+  /** Prompt 4: quiet time after speech that counts as finished, in seconds (0.4 to 3). */
+  finishQuiet: number;
+  /** Prompt 4, "Check my words": quiet time after enough words, in seconds (0.3 to 3). */
+  wordsQuiet: number;
+  /** Prompt 4: quiet time without enough words before the line is replayed, in seconds. */
+  noWordsTimeout: number;
+  /** Prompt 4: total silence before the line is replayed when nothing was said, in seconds. */
+  silenceTimeout: number;
 }
 
 /** SPEC section 4 defaults. */
@@ -97,6 +144,12 @@ export const DEFAULT_SETTINGS: PlaybackSettings = {
   chapterPlays: 1,
   speed: 1.0,
   countdown: 3,
+  howItChecks: 'finish',
+  strictness: 'normal',
+  finishQuiet: 0.8,
+  wordsQuiet: 0.6,
+  noWordsTimeout: 2.5,
+  silenceTimeout: 8,
 };
 
 export type EngineStateName =
@@ -104,13 +157,14 @@ export type EngineStateName =
   | 'countdown'
   | 'speaking'
   | 'gap'
+  | 'listening'
   | 'boundaryPause'
   | 'paused'
   | 'finished'
   | 'error';
 
-/** What the engine was doing when Pause interrupted it. */
-export type PausedFrom = 'countdown' | 'speaking' | 'gap' | 'boundaryPause';
+/** Which state Pause was pressed from, so Resume can restore it. */
+export type PausedFrom = 'countdown' | 'speaking' | 'gap' | 'boundaryPause' | 'listening';
 
 /** Playback position. All indices are 0-based; all plays are 1-based. */
 export interface Position {
@@ -142,8 +196,40 @@ export interface EngineSnapshot {
   phaseTotalMs: number | null;
   /** Plain-language failure message while in the error state. */
   error: string | null;
-  /** True when the loaded script has nothing speakable at all. */
+  /** True when the loaded script has no speakable text. */
   nothingToPlay: boolean;
+  /**
+   * Prompt 4: listening details while the engine is in the "listening"
+   * state ("Follow my voice"). The engine always sets it; optional so
+   * snapshot fixtures built before Prompt 4 stay valid unchanged.
+   */
+  listening?: ListeningInfo | null;
+}
+
+/**
+ * Prompt 4: what the screens need to show while the engine listens for the
+ * user to repeat the line. Read through getSnapshot() on a tick: level
+ * changes are frequent and are deliberately not published.
+ */
+export interface ListeningInfo {
+  /**
+   * 'your-turn' = the app is listening; 'heard' = brief confirmation that
+   * the line was heard; 'try-again' = replays are exhausted, "Say it again,
+   * or press Accept".
+   */
+  phase: 'your-turn' | 'heard' | 'try-again';
+  /** The user has started speaking at least once in this listen session. */
+  speechStarted: boolean;
+  /** Microphone level, 0 to 1. */
+  level: number;
+  /** Words the recogniser has heard so far ("Check my words" mode). */
+  heardWords: string[];
+  /** Expected words matched so far, in script order ("Check my words" mode). */
+  matchedWords: string[];
+  /** Expected words not matched yet ("Check my words" mode). */
+  missedWords: string[];
+  /** Automatic replays used so far for this unit (see MAX_LISTEN_REPLAYS). */
+  replays: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -159,6 +245,20 @@ export function itemTimeoutMs(wordCount: number, speed: number): number {
   const perWord = 1500 / Math.max(speed, 0.1);
   return Math.round(5000 + wordCount * perWord);
 }
+
+/**
+ * Prompt 4: automatic replays of a unit before the engine stops replaying
+ * and shows "Say it again, or press Accept" (brief: "After two replays of
+ * the same unit, stop replaying, keep listening").
+ */
+const MAX_LISTEN_REPLAYS = 2;
+
+/**
+ * Prompt 4: how long the brief HEARD confirmation shows before the next
+ * line starts. Kept short so the next line begins within one second of
+ * the user finishing (Part C goal).
+ */
+const HEARD_CONFIRM_MS = 400;
 
 // ---------------------------------------------------------------------------
 // The engine
@@ -207,6 +307,37 @@ export class PlaybackEngine {
   private currentText = '';
   private errorMessage: string | null = null;
 
+  // -- Prompt 4: "Follow my voice" listening state ---------------------------
+
+  /** The microphone dependency; null when the app has none. */
+  private listener: Listener | null;
+  /** Ends the current listen session; stopped by interrupt(). */
+  private listenHandle: { stop(): void } | null = null;
+  /**
+   * Bumped for every listen session, like speakAttempt for speech. Events
+   * and timers from an older session are ignored, so late results from an
+   * earlier line never move the engine on.
+   */
+  private listenAttempt = 0;
+  /** The text the user should repeat for the current unit. */
+  private listenExpected = '';
+  private listenSpeechStarted = false;
+  private listenSilenceTimerId: number | null = null;
+  private listenQuietTimerId: number | null = null;
+  private listenConfirmTimerId: number | null = null;
+  /** Automatic replays used for the current unit (MAX_LISTEN_REPLAYS). */
+  private listenReplays = 0;
+  /** True when the next listening session is an automatic replay. */
+  private listenAutoReplay = false;
+  /** Latest microphone level, 0 to 1; read via getSnapshot(), not published. */
+  private listenLevel = 0;
+  /** Latest words the recogniser heard. */
+  private listenHeardWords: string[] = [];
+  /** Latest word match against the expected line ("Check my words" mode). */
+  private listenMatch: WordMatchResult | null = null;
+  /** The phase word shown while listening. */
+  private listenPhase: 'your-turn' | 'heard' | 'try-again' = 'your-turn';
+
   private listeners: Array<(s: EngineSnapshot) => void> = [];
 
   constructor(
@@ -214,11 +345,19 @@ export class PlaybackEngine {
     speaker: Speaker,
     clock: Clock,
     settings?: Partial<PlaybackSettings>,
+    /**
+     * Prompt 4: the microphone dependency, beside Speaker and Clock.
+     * Optional so every earlier call site keeps working; the engine only
+     * needs it for the "Follow my voice" gap type. Without it, follow mode
+     * fails loudly instead of skipping lines silently.
+     */
+    listener?: Listener,
   ) {
     this.chapters = chapters;
     this.speaker = speaker;
     this.clock = clock;
     this.settings = { ...DEFAULT_SETTINGS, ...settings };
+    this.listener = listener ?? null;
   }
 
   // -- public API ----------------------------------------------------------
@@ -320,6 +459,9 @@ export class PlaybackEngine {
     else if (this.state === 'speaking') this.pausedFrom = 'speaking';
     else if (this.state === 'gap') this.pausedFrom = 'gap';
     else if (this.state === 'boundaryPause') this.pausedFrom = 'boundaryPause';
+    // Prompt 4: pausing turns listening off; Resume replays the line and
+    // listens again.
+    else if (this.state === 'listening') this.pausedFrom = 'listening';
     else return;
     this.interrupt();
     this.state = 'paused';
@@ -367,6 +509,7 @@ export class PlaybackEngine {
     if (
       this.state !== 'speaking' &&
       this.state !== 'gap' &&
+      this.state !== 'listening' &&
       this.state !== 'boundaryPause' &&
       this.state !== 'paused' &&
       this.state !== 'finished'
@@ -377,6 +520,17 @@ export class PlaybackEngine {
     this.state = 'speaking';
     this.startCurrentUnit();
     this.publish();
+  }
+
+  /**
+   * Prompt 4: Accept — treat the current unit as heard and continue. Only
+   * acts while listening; ignored otherwise. Shows the brief HEARD
+   * confirmation, then continues exactly as if the line had been heard.
+   */
+  accept(): void {
+    if (this.state !== 'listening') return;
+    if (this.listenConfirmTimerId !== null) return; // already confirming
+    this.markHeard();
   }
 
   /**
@@ -541,6 +695,18 @@ export class PlaybackEngine {
       phaseTotalMs: this.phase?.totalMs ?? null,
       error: this.errorMessage,
       nothingToPlay: this.hasNothingToPlay(),
+      listening:
+        this.state === 'listening'
+          ? {
+              phase: this.listenPhase,
+              speechStarted: this.listenSpeechStarted,
+              level: this.listenLevel,
+              heardWords: [...this.listenHeardWords],
+              matchedWords: this.listenMatch?.matchedWords ?? [],
+              missedWords: this.listenMatch?.missedWords ?? [],
+              replays: this.listenReplays,
+            }
+          : null,
     };
   }
 
@@ -568,6 +734,7 @@ export class PlaybackEngine {
     }
     this.speakStartMs = null;
     this.itemRetried = false;
+    this.stopListening();
   }
 
   // -- timed phases -----------------------------------------------------------
@@ -707,7 +874,8 @@ export class PlaybackEngine {
 
     if (unit === 'phrase') {
       // A gap follows every phrase, every play, including the last (SPEC 6).
-      this.beginGap();
+      // "Follow my voice" replaces the gap with listening (Prompt 4).
+      this.endOfUnit();
       return;
     }
     if (unit === 'sentence') {
@@ -717,7 +885,7 @@ export class PlaybackEngine {
         this.publish();
         return;
       }
-      this.beginGap();
+      this.endOfUnit();
       return;
     }
     // unit === 'paragraph': one gap after the whole paragraph.
@@ -728,7 +896,7 @@ export class PlaybackEngine {
       this.publish();
       return;
     }
-    this.beginGap();
+    this.endOfUnit();
   }
 
   private onItemTimeout(): void {
@@ -793,6 +961,294 @@ export class PlaybackEngine {
     }
     const matched = this.unitMeasuredMs * this.settings.speed * this.settings.gapMultiplier;
     return Math.max(Math.round(this.settings.shortestGap * 1000), Math.round(matched));
+  }
+
+  /**
+   * Prompt 4: the end of a spoken unit in Echo mode. "Follow my voice"
+   * replaces the timed gap with a listening session; the timed gap types
+   * behave exactly as before (brief).
+   */
+  private endOfUnit(): void {
+    if (this.settings.mode === 'echo' && this.settings.gapType === 'follow') {
+      this.beginListening();
+      return;
+    }
+    this.beginGap();
+  }
+
+  /**
+   * Prompt 4: start listening for the user to repeat the current unit.
+   *
+   * THE RULE (brief): the app never moves on by itself until it has heard
+   * the line. When unsure, it waits or replays the line. It never skips
+   * ahead. Every timer runs on the injected Clock, and every callback and
+   * timer is guarded by the run number and the listen attempt, so late
+   * results from an earlier line are ignored exactly like late speech
+   * events are.
+   */
+  private beginListening(): void {
+    const pos = this.position;
+    if (pos === null) {
+      this.onUnitComplete();
+      return;
+    }
+    this.listenExpected = this.unitTextOf(pos);
+    if (this.listenExpected.trim() === '') {
+      // Nothing speakable to repeat, so there is nothing to hear. The timed
+      // path would move on the same way, so this is not a silent skip.
+      this.onUnitComplete();
+      return;
+    }
+    if (!this.listenAutoReplay) {
+      // A fresh unit: replay counts start over. An automatic replay keeps
+      // them, so one unit is only replayed MAX_LISTEN_REPLAYS times.
+      this.listenReplays = 0;
+    }
+    this.listenAutoReplay = false;
+    this.listenSpeechStarted = false;
+    this.listenHeardWords = [];
+    this.listenMatch = null;
+    this.listenLevel = 0;
+    this.listenPhase = 'your-turn';
+    this.clearListenTimers();
+    this.state = 'listening';
+    if (this.listener === null) {
+      // Without the microphone dependency the engine cannot follow the
+      // voice, and it must never skip the line silently.
+      this.errorMessage =
+        'No microphone is available for Follow my voice. Switch the gap type to a timed gap, or connect a microphone.';
+      this.state = 'error';
+      this.publish();
+      return;
+    }
+    const run = this.runId;
+    const attempt = ++this.listenAttempt;
+    const stale = (): boolean => run !== this.runId || attempt !== this.listenAttempt;
+    try {
+      this.listenHandle = this.listener.listen(this.listenExpected, {
+        onSpeechStart: () => {
+          if (stale()) return;
+          this.listenSpeechStarted = true;
+          // The "say nothing" and "quiet beat" clocks no longer apply while
+          // the user is speaking; a new burst cancels any pending decision.
+          if (this.listenSilenceTimerId !== null) {
+            this.clock.clearTimeout(this.listenSilenceTimerId);
+            this.listenSilenceTimerId = null;
+          }
+          if (this.listenQuietTimerId !== null) {
+            this.clock.clearTimeout(this.listenQuietTimerId);
+            this.listenQuietTimerId = null;
+          }
+        },
+        onSpeechEnd: () => {
+          if (stale()) return;
+          if (!this.listenSpeechStarted) return; // nothing was said
+          this.armListenEvaluateTimer(run, attempt);
+        },
+        onWords: (words: string[]) => {
+          if (stale()) return;
+          this.listenHeardWords = words;
+          if (this.settings.howItChecks === 'words') {
+            this.listenMatch = matchLine(
+              this.listenExpected,
+              words.join(' '),
+              this.settings.strictness,
+            );
+          }
+        },
+        onLevel: (level: number) => {
+          if (stale()) return;
+          // The level meter reads this through getSnapshot() on its tick;
+          // publishing every frame would re-render the screen at 60 Hz.
+          this.listenLevel = level;
+        },
+        onDeviceLost: (reason: string) => {
+          if (stale()) return;
+          this.pauseForLostMicrophone(reason);
+        },
+        onError: (message: string) => {
+          if (stale()) return;
+          this.pauseForLostMicrophone(message);
+        },
+      });
+    } catch (e) {
+      // A listener that throws synchronously must not strand the engine.
+      const message =
+        e instanceof Error && e.message.trim() !== ''
+          ? e.message.trim()
+          : 'The microphone could not start.';
+      this.pauseForLostMicrophone(message);
+      return;
+    }
+    // "Say nothing for 8 s": armed until the user starts speaking.
+    const silenceMs = Math.max(0, Math.round(this.settings.silenceTimeout * 1000));
+    this.listenSilenceTimerId = this.clock.setTimeout(() => {
+      if (stale()) return;
+      this.listenSilenceTimerId = null;
+      this.replayOrGiveUp();
+    }, silenceMs);
+    this.publish();
+  }
+
+  /**
+   * Prompt 4: after the user stops speaking, wait a beat and decide.
+   * - "Listen for me to finish": quiet for finishQuiet seconds -> heard.
+   * - "Check my words": enough words heard and quiet for wordsQuiet seconds
+   *   -> heard; otherwise quiet for noWordsTimeout seconds -> replay.
+   * The decision is re-checked when the timer fires, because a recogniser
+   * can deliver words late.
+   */
+  private armListenEvaluateTimer(run: number, attempt: number): void {
+    if (this.listenQuietTimerId !== null) {
+      this.clock.clearTimeout(this.listenQuietTimerId);
+      this.listenQuietTimerId = null;
+    }
+    const wordsMode = this.settings.howItChecks === 'words';
+    const seconds = !wordsMode
+      ? this.settings.finishQuiet
+      : this.wordsEnough()
+        ? this.settings.wordsQuiet
+        : this.settings.noWordsTimeout;
+    const ms = Math.max(0, Math.round(seconds * 1000));
+    this.listenQuietTimerId = this.clock.setTimeout(() => {
+      if (run !== this.runId || attempt !== this.listenAttempt) return;
+      this.listenQuietTimerId = null;
+      if (!wordsMode || this.wordsEnough()) {
+        this.markHeard();
+      } else {
+        this.replayOrGiveUp();
+      }
+    }, ms);
+  }
+
+  /** True when enough of the line's words were heard, in order (words mode). */
+  private wordsEnough(): boolean {
+    if (this.settings.howItChecks !== 'words') return true;
+    return matchLine(
+      this.listenExpected,
+      this.listenHeardWords.join(' '),
+      this.settings.strictness,
+    ).matched;
+  }
+
+  /**
+   * Prompt 4: the line was heard (or accepted). Show the brief HEARD
+   * confirmation, then continue exactly as the engine would after a gap:
+   * paragraph and chapter pauses and repeat plays are all handled by the
+   * existing step logic.
+   */
+  private markHeard(): void {
+    this.clearListenTimers();
+    this.stopListenHardware();
+    this.listenPhase = 'heard';
+    this.publish();
+    const run = this.runId;
+    const attempt = this.listenAttempt;
+    this.listenConfirmTimerId = this.clock.setTimeout(() => {
+      if (run !== this.runId || attempt !== this.listenAttempt) return;
+      this.listenConfirmTimerId = null;
+      this.onUnitComplete();
+    }, HEARD_CONFIRM_MS);
+  }
+
+  /**
+   * Prompt 4: the user said nothing, or not enough of the line. Replay the
+   * unit and listen again — twice. After that, stop replaying, keep
+   * listening, and show "Say it again, or press Accept". The engine never
+   * skips ahead on its own.
+   */
+  private replayOrGiveUp(): void {
+    this.listenReplays += 1;
+    if (this.listenReplays > MAX_LISTEN_REPLAYS) {
+      this.clearListenTimers();
+      this.listenPhase = 'try-again';
+      this.publish();
+      return;
+    }
+    const pos = this.position;
+    if (pos === null) {
+      this.onUnitComplete();
+      return;
+    }
+    // Replays follow the Repeat semantics: the same unit, same play number.
+    this.interrupt();
+    this.listenAutoReplay = true;
+    this.position = this.unitStartOf(pos);
+    this.state = 'speaking';
+    this.startCurrentUnit();
+    this.publish();
+  }
+
+  /**
+   * Prompt 4: permission refused or microphone lost mid-session. Pause and
+   * say why; offer the timed-gap switch but never make it silently (brief).
+   */
+  private pauseForLostMicrophone(reason: string): void {
+    this.clearListenTimers();
+    this.stopListenHardware();
+    this.pausedFrom = 'listening';
+    this.errorMessage =
+      `${reason} Playback is paused. To continue without the microphone, switch the gap type to ` +
+      `a timed gap; otherwise fix the microphone and press Resume.`;
+    this.state = 'paused';
+    this.publish();
+  }
+
+  /** Stop the microphone hardware and invalidate its callbacks. */
+  private stopListenHardware(): void {
+    this.listenAttempt += 1;
+    if (this.listenHandle !== null) {
+      this.listenHandle.stop();
+      this.listenHandle = null;
+    }
+  }
+
+  /** End the listening session completely (called from interrupt()). */
+  private stopListening(): void {
+    this.stopListenHardware();
+    this.clearListenTimers();
+    this.listenSpeechStarted = false;
+    this.listenHeardWords = [];
+    this.listenMatch = null;
+    this.listenLevel = 0;
+    this.listenPhase = 'your-turn';
+    this.listenExpected = '';
+  }
+
+  private clearListenTimers(): void {
+    if (this.listenSilenceTimerId !== null) {
+      this.clock.clearTimeout(this.listenSilenceTimerId);
+      this.listenSilenceTimerId = null;
+    }
+    if (this.listenQuietTimerId !== null) {
+      this.clock.clearTimeout(this.listenQuietTimerId);
+      this.listenQuietTimerId = null;
+    }
+    if (this.listenConfirmTimerId !== null) {
+      this.clock.clearTimeout(this.listenConfirmTimerId);
+      this.listenConfirmTimerId = null;
+    }
+  }
+
+  /**
+   * The whole current unit's text — what the user should repeat. Phrase
+   * units are the single item at the position; sentence units are the whole
+   * sentence; paragraph units are every speakable sentence of the paragraph,
+   * in order.
+   */
+  private unitTextOf(pos: Position): string {
+    if (this.settings.unit === 'phrase') {
+      const items = this.itemsOfSentenceAt(pos, pos.sentence);
+      return items[pos.item] ?? '';
+    }
+    if (this.settings.unit === 'sentence') {
+      return this.itemsOfSentenceAt(pos, pos.sentence).join(' ');
+    }
+    const parts: string[] = [];
+    for (const s of this.speakableSentenceIndices(pos.chapter, pos.paragraph)) {
+      parts.push(...this.itemsOfSentenceAt(pos, s));
+    }
+    return parts.join(' ');
   }
 
   /**

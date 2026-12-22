@@ -8,7 +8,7 @@
 import { describe, expect, it } from 'vitest';
 import { parseScript, countWords } from './parser';
 import { PlaybackEngine, DEFAULT_SETTINGS, itemTimeoutMs } from './engine';
-import type { Clock, Speaker } from './engine';
+import type { Clock, Speaker, Listener, ListenerHandlers } from './engine';
 
 // ---------------------------------------------------------------------------
 // Script used by the SPEC section 8 examples
@@ -777,6 +777,642 @@ Hello there.`, { ...EXAMPLE_A_SETTINGS, sentencePlays: 1 });
     const allSpeaks = speaks(h);
     expect(allSpeaks.length).toBe(1);
     expect(allSpeaks[0].text).toBe('Hello there.');
+    expect(h.engine.getSnapshot().state).toBe('finished');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Prompt 4: "Follow my voice" — the listening state.
+//
+// Everything here uses a fake Listener and the fake Clock, per the brief. The
+// listener never decides anything: it records what the engine asked it to
+// listen for and hands back the handlers so a test can act as the user. Every
+// timeout and every heard/not-heard decision stays in the engine, on the
+// FakeClock, so these tests measure the engine's behaviour and nothing else.
+// ---------------------------------------------------------------------------
+
+/** A scripted microphone. See the Listener doc in engine.ts. */
+interface FakeListenCall {
+  expected: string;
+  handlers: ListenerHandlers;
+  stopped: boolean;
+}
+
+class FakeListener implements Listener {
+  readonly calls: FakeListenCall[] = [];
+  /** Set to make listen() throw, as a refused permission or a dead device would. */
+  throwOnListen: string | null = null;
+
+  listen(expectedText: string, handlers: ListenerHandlers): { stop(): void } {
+    if (this.throwOnListen !== null) throw new Error(this.throwOnListen);
+    const call: FakeListenCall = { expected: expectedText, handlers, stopped: false };
+    this.calls.push(call);
+    return {
+      stop: () => {
+        call.stopped = true;
+      },
+    };
+  }
+
+  /** The listening session in progress, if any. */
+  get active(): FakeListenCall | null {
+    for (let i = this.calls.length - 1; i >= 0; i -= 1) {
+      if (!this.calls[i].stopped) return this.calls[i];
+    }
+    return null;
+  }
+}
+
+const FOX_SCRIPT = `# Words
+The quick brown fox jumps over the lazy dog.
+
+Thanks for watching.`;
+
+const NUMBERS_SCRIPT = `# N
+I tested three tools today.
+
+Thanks for watching.`;
+
+const CONTRACTION_SCRIPT = `# C
+It's fine.
+
+Thanks for watching.`;
+
+const NAME_SCRIPT = `# N
+Meredith called the meeting.
+
+Thanks for watching.`;
+
+const ONE_SCRIPT = `# O
+Stop.
+
+Thanks for watching.`;
+
+const SINGLE_SCRIPT = `# Only
+Say it now.`;
+
+/** Echo + Follow my voice, no countdown, on the SPEC section 8 example script. */
+const FOLLOW_A = { ...EXAMPLE_A_SETTINGS, gapType: 'follow' as const, countdown: 0 };
+/** The same, but each sentence is played once (cleaner positions for Back). */
+const FOLLOW_A_1 = { ...FOLLOW_A, sentencePlays: 1 };
+/** "Check my words" instead of "Listen for me to finish". */
+const FOLLOW_WORDS = { ...FOLLOW_A, howItChecks: 'words' as const };
+
+interface ListenHarness {
+  clock: FakeClock;
+  speaker: FakeSpeaker;
+  listener: FakeListener;
+  engine: PlaybackEngine;
+  /** How many publishes happened; levels must not cause any. */
+  pubs: number;
+  /** Every listening phase ever published, in order. */
+  phases: string[];
+}
+
+function setupFollow(scriptText: string, settings?: Partial<typeof DEFAULT_SETTINGS>): ListenHarness {
+  const clock = new FakeClock();
+  const speaker = new FakeSpeaker(clock);
+  const listener = new FakeListener();
+  const engine = new PlaybackEngine(parseScript(scriptText), speaker, clock, settings, listener);
+  const h: ListenHarness = { clock, speaker, listener, engine, pubs: 0, phases: [] };
+  engine.subscribe((s) => {
+    h.pubs += 1;
+    if (s.listening) h.phases.push(s.listening.phase);
+  });
+  return h;
+}
+
+/** Play and advance until the engine reaches the first unit's listening state. */
+function firstListening(h: ListenHarness): void {
+  h.engine.play();
+  for (let t = 0; t < 20000; t += 50) {
+    h.clock.advance(50);
+    const st = h.engine.getSnapshot().state;
+    if (st === 'listening' || st === 'paused' || st === 'error') return;
+  }
+  throw new Error('never reached the listening state');
+}
+
+/** "Listen for me to finish": speak a burst, stay quiet for finishQuiet, dwell on HEARD. */
+function hearCurrent(h: ListenHarness): void {
+  const call = h.listener.active;
+  if (call === null) throw new Error('the engine is not listening');
+  call.handlers.onSpeechStart();
+  call.handlers.onSpeechEnd();
+  h.clock.advance(800); // finishQuiet default: 0.8 s
+  expect(h.engine.getSnapshot().listening?.phase).toBe('heard');
+  h.clock.advance(400); // HEARD_CONFIRM_MS
+}
+
+describe('Follow my voice: the listening state', () => {
+  it('never listens when the gap type is timed (the oracle holds)', () => {
+    const h = setupFollow(EXAMPLE_SCRIPT, { ...EXAMPLE_A_SETTINGS, countdown: 0 });
+    h.engine.play();
+    h.clock.advance(34000); // the whole SPEC section 8 Example A run
+    expect(h.listener.calls.length).toBe(0);
+    expect(h.engine.getSnapshot().state).not.toBe('listening');
+    expect(h.engine.getSnapshot().listening ?? null).toBe(null);
+  });
+
+  it('is heard the first time, and every play of a repeated unit is heard', () => {
+    const h = setupFollow(EXAMPLE_SCRIPT, FOLLOW_A);
+    firstListening(h);
+    expect(h.engine.getSnapshot().state).toBe('listening');
+    const call1 = h.listener.active;
+    expect(call1).not.toBeNull();
+    expect(call1!.expected).toBe('Hi there.');
+    expect(h.listener.calls.length).toBe(1);
+
+    call1!.handlers.onSpeechStart();
+    call1!.handlers.onSpeechEnd();
+    h.clock.advance(799); // finishQuiet is 0.8 s: not yet
+    expect(h.engine.getSnapshot().listening?.phase).toBe('your-turn');
+    h.clock.advance(1);
+    expect(h.engine.getSnapshot().listening?.phase).toBe('heard');
+    expect(call1!.stopped).toBe(true); // the microphone is put away
+    h.clock.advance(400);
+
+    // sentencePlays is 2: the same phrase is played again, and the second
+    // play must be heard too — the app never moves on by itself.
+    expect(h.engine.getSnapshot().state).toBe('speaking');
+    expect(h.speaker.calls.length).toBe(2);
+    h.clock.advance(600); // the second play ends
+    expect(h.engine.getSnapshot().state).toBe('listening');
+    expect(h.listener.calls.length).toBe(2);
+
+    hearCurrent(h);
+    expect(h.engine.getSnapshot().state).toBe('speaking'); // now on to the next sentence
+    expect(h.speaker.calls.length).toBe(3);
+  });
+
+  it('is heard after one replay when the first try was silent', () => {
+    const h = setupFollow(EXAMPLE_SCRIPT, FOLLOW_A);
+    firstListening(h);
+    h.clock.advance(8000); // said nothing for silenceTimeout
+    expect(h.speaker.calls.length).toBe(2); // the line was replayed
+    h.clock.advance(700); // the replay finishes
+    expect(h.engine.getSnapshot().state).toBe('listening');
+    const call2 = h.listener.active;
+    expect(call2).not.toBeNull();
+    expect(h.engine.getSnapshot().listening?.replays).toBe(1);
+
+    call2!.handlers.onSpeechStart();
+    call2!.handlers.onSpeechEnd();
+    h.clock.advance(800);
+    h.clock.advance(400);
+    expect(h.engine.getSnapshot().state).toBe('speaking');
+    expect(h.speaker.calls.length).toBe(3);
+  });
+
+  it('never moves on by itself when the line is never heard', () => {
+    const h = setupFollow(EXAMPLE_SCRIPT, FOLLOW_A);
+    firstListening(h);
+    // Two replays, then it stops replaying and keeps listening.
+    h.clock.advance(8700);
+    expect(h.engine.getSnapshot().state).toBe('listening');
+    expect(h.listener.calls.length).toBe(2);
+    h.clock.advance(8700);
+    expect(h.engine.getSnapshot().state).toBe('listening');
+    expect(h.listener.calls.length).toBe(3);
+    h.clock.advance(8700); // the third silence: no more replays
+    const s = h.engine.getSnapshot();
+    expect(s.state).toBe('listening');
+    expect(s.listening?.phase).toBe('try-again');
+    expect(h.speaker.calls.length).toBe(3);
+
+    // A minute more of silence: still waiting, never skipping ahead.
+    h.clock.advance(120000);
+    expect(h.engine.getSnapshot().state).toBe('listening');
+    expect(h.engine.getSnapshot().listening?.phase).toBe('try-again');
+
+    // Only the user can move on now.
+    h.engine.accept();
+    expect(h.engine.getSnapshot().listening?.phase).toBe('heard');
+    h.clock.advance(400);
+    expect(h.engine.getSnapshot().state).toBe('speaking');
+  });
+
+  it('survives a long hesitation mid-line: the silence clock waits for the speaker', () => {
+    const h = setupFollow(EXAMPLE_SCRIPT, FOLLOW_A);
+    firstListening(h);
+    const call1 = h.listener.active!;
+    call1.handlers.onSpeechStart();
+    // Starting to speak cancels the "say nothing" timer, so 30 s of silence
+    // in the middle of a line cannot trigger a replay.
+    h.clock.advance(30000);
+    expect(h.engine.getSnapshot().state).toBe('listening');
+    expect(h.listener.calls.length).toBe(1);
+    call1.handlers.onSpeechEnd();
+    h.clock.advance(800);
+    expect(h.engine.getSnapshot().listening?.phase).toBe('heard');
+    h.clock.advance(400);
+    expect(h.engine.getSnapshot().state).toBe('speaking');
+  });
+
+  it('reports microphone levels without publishing, and still hears speech', () => {
+    const h = setupFollow(EXAMPLE_SCRIPT, FOLLOW_A);
+    firstListening(h);
+    const call1 = h.listener.active!;
+    const pubsBefore = h.pubs;
+    call1.handlers.onLevel(0.02);
+    call1.handlers.onLevel(0.7);
+    expect(h.engine.getSnapshot().listening?.level).toBe(0.7);
+    expect(h.pubs).toBe(pubsBefore); // the screen reads levels on its own tick
+    call1.handlers.onSpeechStart();
+    call1.handlers.onSpeechEnd();
+    h.clock.advance(800);
+    h.clock.advance(400);
+    expect(h.engine.getSnapshot().state).toBe('speaking');
+  });
+
+  // --- "Check my words" ---------------------------------------------------
+
+  it('words: an exact line is heard after the quiet pause', () => {
+    const h = setupFollow(FOX_SCRIPT, FOLLOW_WORDS);
+    firstListening(h);
+    const call = h.listener.active!;
+    expect(call.expected).toBe('The quick brown fox jumps over the lazy dog.');
+    call.handlers.onSpeechStart();
+    call.handlers.onWords(['the', 'Quick', 'brown', 'fox', 'jumps', 'over', 'the', 'lazy', 'dog.']);
+    call.handlers.onSpeechEnd();
+    const s = h.engine.getSnapshot();
+    // matchedWords lists each unique word heard once, in line order: "the"
+    // appears twice in the line but once in the list. The match itself
+    // counts 9 of 9 words (fraction 1), which is what moves the engine on.
+    expect(s.listening?.matchedWords).toEqual(['the', 'quick', 'brown', 'fox', 'jumps', 'over', 'lazy', 'dog']);
+    expect(s.listening?.missedWords).toEqual([]);
+    h.clock.advance(599); // wordsQuiet is 0.6 s
+    expect(h.engine.getSnapshot().state).toBe('listening');
+    h.clock.advance(1);
+    expect(h.engine.getSnapshot().listening?.phase).toBe('heard');
+    h.clock.advance(400);
+    expect(h.engine.getSnapshot().state).toBe('speaking');
+  });
+
+  it('words: one word misheard still passes at Normal strictness', () => {
+    const h = setupFollow(FOX_SCRIPT, FOLLOW_WORDS);
+    firstListening(h);
+    const call = h.listener.active!;
+    call.handlers.onSpeechStart();
+    call.handlers.onWords(['the', 'quick', 'brown', 'fox', 'jumped', 'over', 'the', 'lazy', 'dog']);
+    call.handlers.onSpeechEnd();
+    h.clock.advance(600);
+    expect(h.engine.getSnapshot().listening?.phase).toBe('heard');
+    // 'jumped' is two edits from 'jumps', so it is reported as missed, but
+    // 8 of 9 words is enough at 70%.
+    expect(h.engine.getSnapshot().listening?.missedWords.length).toBe(1);
+    expect(h.engine.getSnapshot().listening?.missedWords[0].toLowerCase()).toBe('jumps');
+    h.clock.advance(400);
+    expect(h.engine.getSnapshot().state).toBe('speaking');
+  });
+
+  it('words: a missing ending replays the line, then the full line is heard', () => {
+    const h = setupFollow(FOX_SCRIPT, FOLLOW_WORDS);
+    firstListening(h);
+    let call = h.listener.active!;
+    call.handlers.onSpeechStart();
+    call.handlers.onWords(['the', 'quick', 'brown', 'fox', 'jumps']);
+    call.handlers.onSpeechEnd();
+    // 5 of 9 words is not enough, and the last two words were not heard.
+    h.clock.advance(2500); // noWordsTimeout
+    expect(h.engine.getSnapshot().state).toBe('speaking'); // the line is replayed
+    expect(h.speaker.calls.length).toBe(2);
+    h.clock.advance(2800); // the replay finishes
+    expect(h.engine.getSnapshot().state).toBe('listening');
+    expect(h.engine.getSnapshot().listening?.replays).toBe(1);
+    call = h.listener.active!;
+    call.handlers.onSpeechStart();
+    call.handlers.onWords(['the', 'quick', 'brown', 'fox', 'jumps', 'over', 'the', 'lazy', 'dog']);
+    call.handlers.onSpeechEnd();
+    h.clock.advance(600); // wordsQuiet
+    expect(h.engine.getSnapshot().listening?.phase).toBe('heard');
+    h.clock.advance(400);
+    expect(h.engine.getSnapshot().state).toBe('speaking');
+  });
+
+  it('words: the wrong line replays and never passes', () => {
+    const h = setupFollow(FOX_SCRIPT, FOLLOW_WORDS);
+    firstListening(h);
+    const call = h.listener.active!;
+    call.handlers.onSpeechStart();
+    call.handlers.onWords(['yes', 'it', 'is', 'fine', 'okay', 'good', 'now', 'sure', 'nope']);
+    call.handlers.onSpeechEnd();
+    h.clock.advance(2500); // not enough words -> replay
+    expect(h.engine.getSnapshot().state).toBe('speaking');
+    expect(h.speaker.calls.length).toBe(2);
+  });
+
+  it('words: "three" and "3" are the same word', () => {
+    const h = setupFollow(NUMBERS_SCRIPT, FOLLOW_WORDS);
+    firstListening(h);
+    const call = h.listener.active!;
+    expect(call.expected).toBe('I tested three tools today.');
+    call.handlers.onSpeechStart();
+    call.handlers.onWords(['I', 'tested', '3', 'tools', 'today']);
+    call.handlers.onSpeechEnd();
+    h.clock.advance(600);
+    expect(h.engine.getSnapshot().listening?.phase).toBe('heard');
+    h.clock.advance(400);
+    expect(h.engine.getSnapshot().state).toBe('speaking');
+  });
+
+  it('words: "it\'s" and "it is" are the same words', () => {
+    const h = setupFollow(CONTRACTION_SCRIPT, FOLLOW_WORDS);
+    firstListening(h);
+    const call = h.listener.active!;
+    call.handlers.onSpeechStart();
+    call.handlers.onWords(['it', 'is', 'fine']);
+    call.handlers.onSpeechEnd();
+    h.clock.advance(600);
+    expect(h.engine.getSnapshot().listening?.phase).toBe('heard');
+    h.clock.advance(400);
+    expect(h.engine.getSnapshot().state).toBe('speaking');
+  });
+
+  it('words: a misheard name is missed but the line still passes', () => {
+    const h = setupFollow(NAME_SCRIPT, FOLLOW_WORDS);
+    firstListening(h);
+    const call = h.listener.active!;
+    call.handlers.onSpeechStart();
+    call.handlers.onWords(['Maradith', 'called', 'the', 'meeting']);
+    call.handlers.onSpeechEnd();
+    h.clock.advance(600);
+    // 3 of 4 words is enough at 70%; the name is reported as missed.
+    expect(h.engine.getSnapshot().listening?.phase).toBe('heard');
+    expect(h.engine.getSnapshot().listening?.missedWords.length).toBe(1);
+    expect(h.engine.getSnapshot().listening?.missedWords[0].toLowerCase()).toBe('meredith');
+  });
+
+  it('words: a one-word line matches ignoring capitals', () => {
+    const h = setupFollow(ONE_SCRIPT, FOLLOW_WORDS);
+    firstListening(h);
+    const call = h.listener.active!;
+    expect(call.expected).toBe('Stop.');
+    call.handlers.onSpeechStart();
+    call.handlers.onWords(['stop']);
+    call.handlers.onSpeechEnd();
+    h.clock.advance(600);
+    expect(h.engine.getSnapshot().listening?.phase).toBe('heard');
+    h.clock.advance(400);
+    expect(h.engine.getSnapshot().state).toBe('speaking');
+  });
+
+  it('words: a different single word never passes a one-word line', () => {
+    const h = setupFollow(ONE_SCRIPT, FOLLOW_WORDS);
+    firstListening(h);
+    const call = h.listener.active!;
+    call.handlers.onSpeechStart();
+    call.handlers.onWords(['go']);
+    call.handlers.onSpeechEnd();
+    h.clock.advance(2500); // a one-word line always needs a match -> replay
+    expect(h.engine.getSnapshot().state).toBe('speaking');
+    expect(h.speaker.calls.length).toBe(2);
+  });
+
+  it('words: a restarted line counts on the second attempt', () => {
+    const h = setupFollow(FOX_SCRIPT, FOLLOW_WORDS);
+    firstListening(h);
+    const call = h.listener.active!;
+    call.handlers.onSpeechStart();
+    call.handlers.onWords(['the', 'quick', 'brown']); // a stumble
+    call.handlers.onWords(['the', 'quick', 'brown', 'fox', 'jumps', 'over', 'the', 'lazy', 'dog']); // restarted
+    call.handlers.onSpeechEnd();
+    h.clock.advance(600);
+    expect(h.engine.getSnapshot().listening?.phase).toBe('heard');
+    h.clock.advance(400);
+    expect(h.engine.getSnapshot().state).toBe('speaking');
+  });
+
+  // --- controls while listening -------------------------------------------
+
+  it('Pause during listening stops the microphone, and Resume re-speaks the unit', () => {
+    const h = setupFollow(EXAMPLE_SCRIPT, FOLLOW_A);
+    firstListening(h);
+    const call1 = h.listener.active!;
+    h.engine.pause();
+    expect(h.engine.getSnapshot().state).toBe('paused');
+    expect(call1.stopped).toBe(true);
+    expect(h.engine.getSnapshot().listening ?? null).toBe(null);
+    h.engine.resume();
+    expect(h.engine.getSnapshot().state).toBe('speaking'); // the unit is spoken again
+    expect(h.speaker.calls.length).toBe(2);
+  });
+
+  it('Next during listening moves to the next unit and stops the microphone', () => {
+    const h = setupFollow(EXAMPLE_SCRIPT, FOLLOW_A);
+    firstListening(h);
+    const call1 = h.listener.active!;
+    h.engine.next();
+    expect(call1.stopped).toBe(true);
+    expect(h.engine.getSnapshot().state).toBe('speaking');
+    expect(h.speaker.calls.length).toBe(2);
+    expect(h.speaker.calls[1].text).not.toBe('Hi there.');
+  });
+
+  it('Back during listening re-speaks the previous unit', () => {
+    const h = setupFollow(EXAMPLE_SCRIPT, FOLLOW_A_1);
+    firstListening(h);
+    hearCurrent(h); // sentence 0 done -> sentence 1 begins
+    expect(h.engine.getSnapshot().state).toBe('speaking');
+    h.clock.advance(3200); // sentence 1's first phrase is spoken (<= 10 words)
+    expect(h.engine.getSnapshot().state).toBe('listening');
+    const call2 = h.listener.active!;
+    h.engine.back();
+    expect(call2.stopped).toBe(true);
+    expect(h.engine.getSnapshot().state).toBe('speaking');
+    expect(h.speaker.calls.length).toBe(3);
+    expect(h.speaker.calls[2].text).toBe('Hi there.');
+  });
+
+  it('Repeat during listening re-speaks the same unit', () => {
+    const h = setupFollow(EXAMPLE_SCRIPT, FOLLOW_A);
+    firstListening(h);
+    const call1 = h.listener.active!;
+    h.engine.repeat();
+    expect(call1.stopped).toBe(true);
+    expect(h.engine.getSnapshot().state).toBe('speaking');
+    expect(h.speaker.calls.length).toBe(2);
+    expect(h.speaker.calls[1].text).toBe('Hi there.');
+  });
+
+  it('Stop during listening ends everything', () => {
+    const h = setupFollow(EXAMPLE_SCRIPT, FOLLOW_A);
+    firstListening(h);
+    const call1 = h.listener.active!;
+    h.engine.stop();
+    expect(call1.stopped).toBe(true);
+    expect(h.engine.getSnapshot().state).toBe('idle');
+    expect(h.engine.getSnapshot().listening ?? null).toBe(null);
+  });
+
+  it('Play is a no-op while listening, and Accept only acts while listening', () => {
+    const h = setupFollow(EXAMPLE_SCRIPT, FOLLOW_A);
+    firstListening(h);
+    h.engine.play();
+    expect(h.engine.getSnapshot().state).toBe('listening');
+    expect(h.speaker.calls.length).toBe(1);
+
+    const h2 = setupFollow(EXAMPLE_SCRIPT, FOLLOW_A);
+    h2.engine.play();
+    h2.clock.advance(300); // mid-speech: not listening yet
+    h2.engine.accept();
+    expect(h2.engine.getSnapshot().state).toBe('speaking'); // ignored
+    h2.clock.advance(300); // the unit ends -> listening
+    expect(h2.engine.getSnapshot().state).toBe('listening');
+    h2.engine.accept();
+    h2.clock.advance(400);
+    expect(h2.engine.getSnapshot().state).toBe('speaking');
+    expect(h2.speaker.calls.length).toBe(2);
+  });
+
+  // --- late results ---------------------------------------------------------
+
+  it('late microphone results after Next are ignored', () => {
+    const h = setupFollow(EXAMPLE_SCRIPT, FOLLOW_A_1);
+    firstListening(h);
+    const call1 = h.listener.active!;
+    h.engine.next(); // interrupts listening; the handle is stopped
+    call1.handlers.onSpeechStart(); // late, from the previous line
+    call1.handlers.onWords(['Hi', 'there']);
+    call1.handlers.onSpeechEnd();
+    h.clock.advance(15000);
+    expect(h.phases).not.toContain('heard'); // nothing the stale handle said counted
+    expect(h.engine.getSnapshot().state).toBe('listening'); // the natural path: replayed once
+    expect(h.speaker.calls.length).toBe(3);
+  });
+
+  it('late microphone results after Pause are ignored', () => {
+    const h = setupFollow(EXAMPLE_SCRIPT, FOLLOW_A_1);
+    firstListening(h);
+    const call1 = h.listener.active!;
+    h.engine.pause();
+    call1.handlers.onSpeechStart();
+    call1.handlers.onSpeechEnd();
+    h.clock.advance(30000);
+    expect(h.engine.getSnapshot().state).toBe('paused');
+    expect(h.phases).not.toContain('heard');
+    expect(h.speaker.calls.length).toBe(1);
+  });
+
+  // --- changing settings mid-playback --------------------------------------
+
+  it('changing the gap type during playback applies from the next unit end', () => {
+    const h = setupFollow(EXAMPLE_SCRIPT, FOLLOW_A);
+    firstListening(h);
+    h.engine.setSettings({ gapType: 'fixed' });
+    // The change does not disturb the listening session in progress.
+    expect(h.engine.getSnapshot().state).toBe('listening');
+    expect(h.listener.calls.length).toBe(1);
+    hearCurrent(h);
+    expect(h.engine.getSnapshot().state).toBe('speaking'); // sentencePlays 2: next play
+    h.clock.advance(600); // that play ends
+    expect(h.engine.getSnapshot().state).toBe('gap'); // a timed gap now, not listening
+    expect(h.listener.calls.length).toBe(1); // no second listening session
+  });
+
+  it('switching from a timed gap to Follow my voice listens from the next unit end', () => {
+    const h = setupFollow(EXAMPLE_SCRIPT, { ...EXAMPLE_A_SETTINGS, countdown: 0, gapType: 'fixed' });
+    h.engine.play();
+    for (let t = 0; t < 5000; t += 50) {
+      h.clock.advance(50);
+      if (h.engine.getSnapshot().state === 'gap') break;
+    }
+    expect(h.engine.getSnapshot().state).toBe('gap');
+    h.engine.setSettings({ gapType: 'follow' });
+    // Wait for the gap already running to end and the next play to start.
+    for (let t = 0; t < 10000; t += 50) {
+      h.clock.advance(50);
+      if (h.engine.getSnapshot().state === 'speaking') break;
+    }
+    expect(h.engine.getSnapshot().state).toBe('speaking');
+    // That play ends: it must listen, not gap.
+    for (let t = 0; t < 10000; t += 50) {
+      h.clock.advance(50);
+      if (h.engine.getSnapshot().state !== 'speaking') break;
+    }
+    expect(h.engine.getSnapshot().state).toBe('listening');
+    expect(h.listener.calls.length).toBe(1);
+  });
+
+  it('Shadow mode never listens, whatever the gap type', () => {
+    const h = setupFollow(EXAMPLE_SCRIPT, { ...EXAMPLE_A_SETTINGS, mode: 'shadow', gapType: 'follow', countdown: 0 });
+    h.engine.play();
+    h.clock.advance(30000);
+    expect(h.listener.calls.length).toBe(0);
+    expect(h.engine.getSnapshot().state).not.toBe('listening');
+    expect(h.engine.getSnapshot().listening ?? null).toBe(null);
+  });
+
+  // --- microphone problems ---------------------------------------------------
+
+  it('Follow my voice without a microphone errors instead of skipping', () => {
+    const clock = new FakeClock();
+    const speaker = new FakeSpeaker(clock);
+    const engine = new PlaybackEngine(
+      parseScript(EXAMPLE_SCRIPT),
+      speaker,
+      clock,
+      { ...EXAMPLE_A_SETTINGS, countdown: 0, gapType: 'follow' },
+    );
+    engine.play();
+    for (let t = 0; t < 5000; t += 50) {
+      clock.advance(50);
+      if (engine.getSnapshot().state === 'error') break;
+    }
+    const s = engine.getSnapshot();
+    expect(s.state).toBe('error');
+    expect(s.error).toContain('timed gap'); // it offers the way out
+    expect(speaker.calls.length).toBe(1); // the unit was spoken, not skipped past
+  });
+
+  it('a microphone that refuses permission pauses and offers timed gaps', () => {
+    const h = setupFollow(EXAMPLE_SCRIPT, FOLLOW_A);
+    h.listener.throwOnListen = 'The microphone was refused.';
+    firstListening(h); // reaches the unit end; listen() throws
+    const s = h.engine.getSnapshot();
+    expect(s.state).toBe('paused');
+    expect(s.error).toContain('timed gap');
+    expect(s.error).toContain('The microphone was refused.');
+    // Resume re-speaks the unit; it does not skip ahead.
+    h.engine.resume();
+    expect(h.engine.getSnapshot().state).toBe('speaking');
+  });
+
+  it('a microphone lost mid-session pauses and offers timed gaps', () => {
+    const h = setupFollow(EXAMPLE_SCRIPT, FOLLOW_A);
+    firstListening(h);
+    const call1 = h.listener.active!;
+    call1.handlers.onDeviceLost('The microphone was unplugged.');
+    const s = h.engine.getSnapshot();
+    expect(s.state).toBe('paused');
+    expect(call1.stopped).toBe(true);
+    expect(s.error).toContain('timed gap');
+    expect(s.listening ?? null).toBe(null);
+  });
+
+  it('a listening error pauses the same way', () => {
+    const h = setupFollow(EXAMPLE_SCRIPT, FOLLOW_A);
+    firstListening(h);
+    const call1 = h.listener.active!;
+    call1.handlers.onError('The microphone module failed.');
+    expect(h.engine.getSnapshot().state).toBe('paused');
+    expect(call1.stopped).toBe(true);
+    expect(h.engine.getSnapshot().error).toContain('timed gap');
+  });
+
+  // --- the end of the script --------------------------------------------------
+
+  it('the last line of the script finishes only after it is heard', () => {
+    const h = setupFollow(SINGLE_SCRIPT, FOLLOW_A_1);
+    firstListening(h);
+    // It never moves on by itself: two replays, then it waits for the user.
+    h.clock.advance(60000);
+    expect(h.engine.getSnapshot().state).toBe('listening');
+    expect(h.listener.calls.length).toBe(3);
+    expect(h.engine.getSnapshot().listening?.phase).toBe('try-again');
+    h.engine.accept();
+    expect(h.engine.getSnapshot().listening?.phase).toBe('heard');
+    h.clock.advance(400);
     expect(h.engine.getSnapshot().state).toBe('finished');
   });
 });

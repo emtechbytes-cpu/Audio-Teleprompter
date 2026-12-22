@@ -20,8 +20,18 @@ describe('shortcutAction', () => {
 
   it('ignores keys that are not shortcuts', () => {
     expect(shortcutAction('a')).toBeNull();
-    expect(shortcutAction('Enter')).toBeNull();
     expect(shortcutAction('Tab')).toBeNull();
+  });
+
+  // Prompt 4: Enter accepts the current line while listening (brief). This
+  // replaces the old "Enter is not a shortcut" pin — a deliberate change.
+  it('maps Enter to Accept', () => {
+    expect(shortcutAction('Enter')).toBe('accept');
+  });
+
+  it('makes Page Down mean Accept while listening', () => {
+    expect(shortcutAction('PageDown', true)).toBe('accept');
+    expect(shortcutAction('PageDown')).toBe('next'); // unchanged outside listening
   });
 });
 
@@ -58,8 +68,9 @@ describe('isButtonLike', () => {
 
 describe('SHORTCUTS', () => {
   it('lists every shortcut for the help panel', () => {
-    expect(SHORTCUTS).toHaveLength(10);
+    expect(SHORTCUTS).toHaveLength(11);
     const keys = SHORTCUTS.map((s) => s.keys);
+    expect(keys).toContain('Enter');
     expect(keys).toContain('Space');
     expect(keys).toContain('Page up');
     expect(keys).toContain('Escape');

@@ -18,6 +18,14 @@ export const RANGES: Partial<Record<keyof PlaybackSettings, [number, number]>> =
   chapterPlays: [1, 10],
   speed: [0.5, 2],
   countdown: [0, 10],
+  // Prompt 4, "Follow my voice". The brief fixes the two quiet ranges
+  // (0.4-3 s and 0.3-3 s); the replay timeouts are adjustable within
+  // these bounds. howItChecks and strictness are words, not numbers,
+  // and pass through untouched.
+  finishQuiet: [0.4, 3],
+  wordsQuiet: [0.3, 3],
+  noWordsTimeout: [0.5, 30],
+  silenceTimeout: [1, 60],
 };
 
 /**

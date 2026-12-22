@@ -37,14 +37,36 @@ export interface PrompterScreenProps {
   onJumpChapter(chapter: number): void;
   onStop(): void;
   onSettingsChange(patch: Partial<PlaybackSettings>): void;
+  /**
+   * Prompt 4: accept the current line while listening — the large button,
+   * Enter and Page Down all route here. Optional so existing callers and
+   * tests keep compiling.
+   */
+  onAccept?(): void;
+  /** Prompt 4: offered when the microphone is lost — switch to a timed gap. */
+  onUseTimedGap?(): void;
 }
 
-type Phase = 'speak' | 'listen' | 'listening' | 'waiting' | 'ready' | 'paused' | 'finished' | 'problem';
+type Phase =
+  | 'speak'
+  | 'listen'
+  | 'listening'
+  | 'yourTurn'
+  | 'heard'
+  | 'tryAgain'
+  | 'waiting'
+  | 'ready'
+  | 'paused'
+  | 'finished'
+  | 'problem';
 
 const PHASE_TEXT: Record<Phase, string> = {
   speak: 'SPEAK',
   listen: 'LISTEN',
   listening: 'LISTENING',
+  yourTurn: 'YOUR TURN',
+  heard: 'HEARD',
+  tryAgain: 'TRY AGAIN',
   waiting: 'WAIT',
   ready: 'GET READY',
   paused: 'PAUSED',
@@ -63,6 +85,10 @@ function phaseFor(state: EngineSnapshot['state']): Phase {
       return 'waiting';
     case 'countdown':
       return 'ready';
+    case 'listening':
+      // Only reached if the snapshot has no listening info; the component
+      // narrows to yourTurn/heard/tryAgain when it does.
+      return 'listening';
     case 'paused':
       return 'paused';
     case 'finished':
@@ -184,6 +210,8 @@ export default function PrompterScreen(props: PrompterScreenProps) {
     onJumpChapter,
     onStop,
     onSettingsChange,
+    onAccept,
+    onUseTimedGap,
   } = props;
 
   const unit = settings.mode === 'shadow' ? 'sentence' : settings.unit;
@@ -195,12 +223,24 @@ export default function PrompterScreen(props: PrompterScreenProps) {
   const currentText =
     snapshot.currentText !== '' ? snapshot.currentText : currentIdx >= 0 ? units[currentIdx].text : '';
 
-  const phase = phaseFor(snapshot.state);
+  // Prompt 4: while listening the phase word narrows to the listening
+  // sub-phase (YOUR TURN / HEARD / TRY AGAIN) — readable from 2 metres and
+  // not colour-only (brief).
+  const listening = snapshot.state === 'listening' ? snapshot.listening : null;
+  const phase: Phase =
+    listening === null || listening === undefined
+      ? phaseFor(snapshot.state)
+      : listening.phase === 'heard'
+        ? 'heard'
+        : listening.phase === 'try-again'
+          ? 'tryAgain'
+          : 'yourTurn';
   const isActive =
     snapshot.state === 'countdown' ||
     snapshot.state === 'speaking' ||
     snapshot.state === 'gap' ||
-    snapshot.state === 'boundaryPause';
+    snapshot.state === 'boundaryPause' ||
+    snapshot.state === 'listening';
   const inCountdown = snapshot.state === 'countdown';
   const pauseLabel = isActive
     ? 'Pause'
@@ -295,6 +335,38 @@ export default function PrompterScreen(props: PrompterScreenProps) {
             </span>
           </>
         )}
+        {snapshot.state === 'listening' && listening !== null && listening !== undefined && (
+          <div className="listening-panel">
+            <span className="listening-sub">
+              {listening.phase === 'heard'
+                ? 'Good — moving on'
+                : listening.phase === 'try-again'
+                  ? 'Say it again, or press Accept'
+                  : 'Say the line out loud'}
+            </span>
+            <div
+              className="mic-meter"
+              role="meter"
+              aria-label="Microphone level"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.min(100, Math.round(listening.level * 100))}
+            >
+              <div
+                className="mic-meter-fill"
+                style={{ width: `${Math.min(100, Math.round(listening.level * 100))}%` }}
+              />
+            </div>
+            {listening.replays > 0 && listening.phase !== 'heard' && (
+              <span className="listening-replays">
+                Replay {listening.replays} of 2 — the app will not skip ahead
+              </span>
+            )}
+            <button type="button" className="btn btn-big btn-accent btn-accept" onClick={onAccept}>
+              Accept
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="prompter-lines">
@@ -305,8 +377,29 @@ export default function PrompterScreen(props: PrompterScreenProps) {
 
       {snapshot.state === 'error' && snapshot.error !== null && (
         <div className="prompter-error" role="alert">
-          <strong>Speech problem.</strong> {snapshot.error} Press Repeat to try this piece again,
-          or Stop to go back to your script.
+          <strong>{settings.gapType === 'follow' ? 'Microphone problem.' : 'Speech problem.'}</strong>{' '}
+          {snapshot.error} Press Repeat to try this piece again, or Stop to go back to your script.
+          {settings.gapType === 'follow' && (
+            <>
+              {' '}
+              <button type="button" className="btn btn-secondary" onClick={onUseTimedGap}>
+                Use timed gaps instead
+              </button>
+            </>
+          )}
+        </div>
+      )}
+      {snapshot.state === 'paused' && snapshot.error !== null && (
+        <div className="prompter-error" role="alert">
+          <strong>Microphone problem.</strong> {snapshot.error}
+          {settings.gapType === 'follow' && (
+            <>
+              {' '}
+              <button type="button" className="btn btn-secondary" onClick={onUseTimedGap}>
+                Use timed gaps instead
+              </button>
+            </>
+          )}
         </div>
       )}
       {snapshot.state === 'finished' && (

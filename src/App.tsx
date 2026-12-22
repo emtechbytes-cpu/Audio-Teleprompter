@@ -10,6 +10,7 @@ import { parseScript } from './parser';
 import type { Chapter } from './parser';
 import { DEFAULT_SETTINGS, PlaybackEngine } from './engine';
 import type { Clock, EngineSnapshot, PlaybackSettings } from './engine';
+import { BrowserListener, isBluetoothMic } from './browserListener';
 import { createBrowserSpeaker } from './browserSpeaker';
 import type { BrowserSpeaker, BrowserVoiceInfo } from './browserSpeaker';
 import { createTonePlayer } from './tone';
@@ -17,6 +18,7 @@ import type { TonePlayer } from './tone';
 import { clampSettings } from './clamp';
 import { isButtonLike, isTextField, shortcutAction } from './keyboard';
 import ScriptScreen from './ScriptScreen';
+import type { MicSetupState } from './ScriptScreen';
 import PrompterScreen from './PrompterScreen';
 
 /** The example script, also used by the /debug test page. */
@@ -75,6 +77,7 @@ export default function App() {
   const engineRef = useRef<PlaybackEngine | null>(null);
   const unsubscribeRef = useRef<(() => void) | null>(null);
   const toneRef = useRef<TonePlayer | null>(null);
+  const listenerRef = useRef<BrowserListener | null>(null);
   const previewRef = useRef<{ cancel(): void } | null>(null);
   const pausedSinceRef = useRef<number | null>(null);
   const lastBeepSecondRef = useRef<number | null>(null);
@@ -131,6 +134,146 @@ export default function App() {
     return toneRef.current;
   };
 
+  // --- Prompt 4: the microphone (Follow my voice) -------------------------
+  // Built lazily: constructing it touches nothing; only open() asks the
+  // browser for permission, and that happens only when the user turns the
+  // mode on (brief: ask for permission only when asked to).
+  const getListener = (): BrowserListener => {
+    if (listenerRef.current === null) {
+      listenerRef.current = new BrowserListener({
+        getUserMedia: (constraints) => navigator.mediaDevices.getUserMedia(constraints),
+        openAnalyser: (stream) => {
+          const ctx = new AudioContext();
+          const source = ctx.createMediaStreamSource(stream);
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 2048;
+          source.connect(analyser);
+          return {
+            analyser,
+            dispose: () => {
+              source.disconnect();
+              void ctx.close();
+            },
+          };
+        },
+        scheduleFrame: (fn) => window.setInterval(fn, 50),
+        cancelFrame: (id) => window.clearInterval(id),
+        enumerateDevices: () => navigator.mediaDevices.enumerateDevices(),
+      });
+    }
+    return listenerRef.current;
+  };
+
+  const [micStatus, setMicStatus] = useState<MicSetupState['status']>('off');
+  const [micMessage, setMicMessage] = useState<string | null>(null);
+  const [micDevices, setMicDevices] = useState<MicSetupState['devices']>([]);
+  const [micDeviceId, setMicDeviceId] = useState<string | null>(null);
+  const [micCheckRunning, setMicCheckRunning] = useState(false);
+  const [micCheckResult, setMicCheckResult] = useState<string | null>(null);
+
+  const micFail = (e: unknown): void => {
+    setMicStatus('refused');
+    setMicMessage(e instanceof Error ? e.message : 'The microphone could not start.');
+  };
+
+  const handleMicEnable = async (): Promise<void> => {
+    setMicStatus('asking');
+    setMicMessage(null);
+    try {
+      await getListener().open(micDeviceId ?? undefined);
+      const raw = await getListener().listDevices();
+      setMicDevices(
+        raw
+          .filter((d) => d.kind === 'audioinput')
+          .map((d) => ({
+            deviceId: d.deviceId,
+            label: d.label || 'Microphone',
+            bluetooth: isBluetoothMic(d.label || ''),
+          })),
+      );
+      setMicStatus('open');
+    } catch (e) {
+      micFail(e);
+    }
+  };
+
+  const handleMicDeviceChange = async (deviceId: string): Promise<void> => {
+    setMicDeviceId(deviceId);
+    try {
+      await getListener().open(deviceId);
+      setMicStatus('open');
+      setMicMessage(null);
+    } catch (e) {
+      micFail(e);
+    }
+  };
+
+  const handleMicCheck = async (check: 'noise' | 'level' | 'echo'): Promise<void> => {
+    const listener = getListener();
+    setMicCheckRunning(true);
+    setMicCheckResult(null);
+    try {
+      if (check === 'noise') {
+        const avg = await listener.measureRoomNoise();
+        setMicCheckResult(
+          avg < 0.02
+            ? 'The room is very quiet — good.'
+            : avg > 0.25
+              ? 'There is a lot of background noise. Move closer to the microphone, or quieten the fan or traffic.'
+              : 'Room noise is moderate. Speak up a little if the app misses you.',
+        );
+      } else if (check === 'level') {
+        const peak = await listener.measurePeak(4000);
+        setMicCheckResult(
+          peak < 0.08
+            ? 'That was too quiet — the app may not hear you. Speak up, or move closer to the microphone.'
+            : peak > 0.95
+              ? 'That was very loud — fine, but watch for clipping.'
+              : 'Good level — the app should hear you from where you stand.',
+        );
+      } else {
+        // Echo check: play a short beep and see whether the microphone hears
+        // the app's own voice. If it does, the user needs an earpiece.
+        const noise = await listener.measureRoomNoise();
+        ensureTone().beep();
+        const peak = await listener.measurePeak(1200);
+        setMicCheckResult(
+          peak > noise * 3 + 0.05
+            ? 'The microphone hears the app voice — use an earpiece so it does not hear itself.'
+            : 'No echo — the microphone does not hear the app voice.',
+        );
+      }
+    } catch {
+      setMicCheckResult(
+        'The check could not run. Close other apps using the microphone and try again.',
+      );
+    } finally {
+      setMicCheckRunning(false);
+    }
+  };
+
+  const micState: MicSetupState = {
+    status: micStatus,
+    message: micMessage,
+    devices: micDevices,
+    selectedDeviceId: micDeviceId,
+    checkRunning: micCheckRunning,
+    checkResult: micCheckResult,
+  };
+
+  /**
+   * Offered when the microphone is lost or refused (brief: never switch
+   * silently). Switch the gap type to a timed gap, close the mic and resume.
+   */
+  const handleUseTimedGap = (): void => {
+    listenerRef.current?.close();
+    setMicStatus('off');
+    const clamped = clampSettings({ gapType: 'match' });
+    setSettings((prev) => ({ ...prev, ...clamped }));
+    engineRef.current?.setSettings(clamped);
+    engineRef.current?.resume();
+  };
+
   const handleStart = (): void => {
     setStartError(null);
     setVoicePreviewError(null);
@@ -155,7 +298,10 @@ export default function App() {
       return;
     }
     disposeSession();
-    const engine = new PlaybackEngine(parsed, speaker, CLOCK, settings);
+    // Prompt 4: the listener is passed whether or not the microphone is
+    // open; an unopened one reports an error and the engine pauses and
+    // offers a timed gap (it never switches silently).
+    const engine = new PlaybackEngine(parsed, speaker, CLOCK, settings, getListener());
     engineRef.current = engine;
     unsubscribeRef.current = engine.subscribe(setSnapshot);
     setChapters(parsed);
@@ -183,6 +329,10 @@ export default function App() {
     previewRef.current = null;
     engineRef.current?.stop();
     disposeSession();
+    // Prompt 4: an explicit Stop closes the microphone too — nothing keeps
+    // listening after the session ends (privacy, brief).
+    listenerRef.current?.close();
+    setMicStatus('off');
     setHelpOpen(false);
     setChaptersOpen(false);
     setAdjustOpen(false);
@@ -237,11 +387,13 @@ export default function App() {
     if (screen !== 'prompter') return;
     const onKeyDown = (event: KeyboardEvent): void => {
       if (isTextField(event.target)) return;
-      const action = shortcutAction(event.key);
+      // Prompt 4: while the engine is listening, Page Down means Accept.
+      const listeningNow = engineRef.current?.getSnapshot().state === 'listening';
+      const action = shortcutAction(event.key, listeningNow === true);
       if (action === null) return;
-      // A focused button activates with Space on its own; firing the shortcut
-      // too would press it twice.
-      if (event.key === ' ' && isButtonLike(event.target)) return;
+      // A focused button activates with Space or Enter on its own; firing
+      // the shortcut too would press it twice.
+      if ((event.key === ' ' || event.key === 'Enter') && isButtonLike(event.target)) return;
       event.preventDefault();
       switch (action) {
         case 'pauseResume':
@@ -252,6 +404,9 @@ export default function App() {
           break;
         case 'next':
           engineRef.current?.next();
+          break;
+        case 'accept':
+          engineRef.current?.accept();
           break;
         case 'repeat':
           engineRef.current?.repeat();
@@ -285,6 +440,7 @@ export default function App() {
               state === 'countdown' ||
               state === 'speaking' ||
               state === 'gap' ||
+              state === 'listening' ||
               state === 'boundaryPause'
             ) {
               engine.pause();
@@ -390,6 +546,8 @@ export default function App() {
         }}
         onStop={handleStop}
         onSettingsChange={updateSettings}
+        onAccept={() => engineRef.current?.accept()}
+        onUseTimedGap={handleUseTimedGap}
       />
     );
   }
@@ -412,6 +570,10 @@ export default function App() {
       hasPausedSession={hasPausedSession}
       onStart={handleStart}
       onResume={handleResume}
+      mic={micState}
+      onMicEnable={() => void handleMicEnable()}
+      onMicDeviceChange={(id) => void handleMicDeviceChange(id)}
+      onMicCheck={(check) => void handleMicCheck(check)}
     />
   );
 }

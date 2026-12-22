@@ -346,10 +346,33 @@ h2 {
   color: var(--text);
 }
 
-/* Reserved for the follow-my-voice mode in a later prompt; nothing sets it yet. */
+/* Prompt 4: the follow-my-voice listening state. */
 .phase-listening {
   color: var(--text);
   border: 2px dashed var(--muted);
+  border-radius: 8px;
+  padding: 2px 18px;
+}
+
+/* Prompt 4: listening sub-phases. The words carry the meaning — readable
+   from 2 metres and not colour-only (brief); colour only reinforces. */
+.phase-yourTurn {
+  color: var(--accent);
+  border: 2px solid var(--accent);
+  border-radius: 8px;
+  padding: 2px 18px;
+}
+
+.phase-heard {
+  color: var(--text);
+  border: 2px solid var(--text);
+  border-radius: 8px;
+  padding: 2px 18px;
+}
+
+.phase-tryAgain {
+  color: var(--stop);
+  border: 2px solid var(--stop);
   border-radius: 8px;
   padding: 2px 18px;
 }
@@ -647,4 +670,68 @@ h2 {
     animation: none !important;
     transition: none !important;
   }
+}
+
+/* --- Prompt 4: listening panel (Follow my voice) ------------------------ */
+
+.listening-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  width: min(92%, 640px);
+  margin: 10px auto 0;
+}
+
+.listening-sub {
+  color: var(--muted);
+  font-size: 1.05rem;
+  font-weight: 600;
+}
+
+.mic-meter {
+  width: 100%;
+  max-width: 480px;
+  height: 14px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.mic-meter-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 60ms linear;
+}
+
+.listening-replays {
+  color: var(--muted);
+  font-size: 0.95rem;
+}
+
+.btn-accept {
+  width: min(100%, 480px);
+}
+
+/* Script screen: Follow-my-voice microphone setup */
+
+.settings-follow {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mic-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.hint.problem {
+  color: var(--stop);
+}
+
+.hint.warn {
+  color: var(--warning);
 }

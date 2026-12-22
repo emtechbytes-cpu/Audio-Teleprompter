@@ -167,4 +167,69 @@ describe('PrompterScreen', () => {
     expect(html).toContain('line-next');
     expect(html).toContain('This is a test line.');
   });
+
+  // --- Prompt 4: the listening state --------------------------------------
+
+  const listeningSnap = (
+    phase: 'your-turn' | 'heard' | 'try-again',
+    replays = 0,
+  ): ReturnType<typeof snap> =>
+    snap({
+      state: 'listening',
+      listening: {
+        phase,
+        speechStarted: false,
+        level: 0.4,
+        heardWords: [],
+        matchedWords: [],
+        missedWords: [],
+        replays,
+      },
+    });
+
+  it('shows YOUR TURN, the microphone meter and Accept while listening', () => {
+    const html = renderToStaticMarkup(
+      <PrompterScreen {...baseProps} onAccept={() => {}} snapshot={listeningSnap('your-turn')} />,
+    );
+    expect(html).toContain('YOUR TURN');
+    expect(html).toContain('mic-meter');
+    expect(html).toContain('Accept');
+    expect(html).toContain('Say the line out loud');
+  });
+
+  it('shows HEARD briefly after the line was heard', () => {
+    const html = renderToStaticMarkup(
+      <PrompterScreen {...baseProps} snapshot={listeningSnap('heard')} />,
+    );
+    expect(html).toContain('HEARD');
+  });
+
+  it('shows TRY AGAIN with the Accept wording once replays run out', () => {
+    const html = renderToStaticMarkup(
+      <PrompterScreen
+        {...baseProps}
+        onAccept={() => {}}
+        snapshot={listeningSnap('try-again', 2)}
+      />,
+    );
+    expect(html).toContain('TRY AGAIN');
+    expect(html).toContain('Say it again, or press Accept');
+    expect(html).toContain('Replay 2 of 2');
+  });
+
+  it('offers the timed-gap switch when the microphone is lost while paused', () => {
+    const html = renderToStaticMarkup(
+      <PrompterScreen
+        {...baseProps}
+        settings={{ ...DEFAULT_SETTINGS, gapType: 'follow' }}
+        onUseTimedGap={() => {}}
+        snapshot={snap({
+          state: 'paused',
+          error: 'The microphone was disconnected. Playback is paused.',
+        })}
+      />,
+    );
+    expect(html).toContain('Microphone problem.');
+    expect(html).toContain('Use timed gaps instead');
+  });
 });

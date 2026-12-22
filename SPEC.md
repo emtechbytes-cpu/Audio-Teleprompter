@@ -15,6 +15,7 @@ The user is standing away from the device and looking at the lens. Two things fo
 - Speech item: one piece of text sent to the voice in one go.
 - Unit: what the user hears before the silent gap in which they repeat it. A phrase, a sentence or a paragraph, depending on settings.
 - Direction: text in [square brackets], such as [hold up phone]. Displayed dimmed, never spoken, not counted as words. A sentence, paragraph or chapter with nothing speakable is displayed but skipped by playback and adds no pause.
+- Listening: the state, in Follow my voice, where the app listens through the microphone for the user to repeat the unit. It moves on only once the line has been heard or accepted; it never moves on by itself before that.
 
 ## 3. Modes
 - Echo (default): hear a unit, then a silent gap to repeat it.
@@ -26,7 +27,7 @@ The user is standing away from the device and looking at the lens. Two things fo
 | Mode | Echo | Echo, Shadow |
 | Pause after each (unit) | Phrase | Phrase, Sentence, Paragraph (Echo only) |
 | Longest phrase | 10 words | 5 to 20 |
-| Gap type | Match my line | Match my line, Fixed |
+| Gap type | Match my line | Match my line, Fixed, Follow my voice (Echo only) |
 | Gap multiplier | 1.3 | 0.5 to 3.0 |
 | Shortest gap | 1.0 s | 0 to 5 s |
 | Fixed gap | 3.0 s | 0.5 to 30 s |
@@ -38,8 +39,16 @@ The user is standing away from the device and looking at the lens. Two things fo
 | Voice | best on-device match for the device language | available voices |
 | Speed | 1.0 | 0.5 to 2.0 |
 | Countdown | 3 s | 0 to 10 s |
+| How it checks (Follow my voice) | Listen for me to finish | Listen for me to finish, Check my words |
+| How strict (Check my words) | Normal 70% | Relaxed 50%, Normal 70%, Strict 90% |
+| Quiet after finishing | 0.8 s | 0.4 to 3 s |
+| Quiet after enough words | 0.6 s | 0.3 to 3 s |
+| No words for | 2.5 s | 0.5 to 30 s, then replay the line |
+| Say nothing for | 8 s | 1 to 60 s, then replay the line |
 
 "Play each X" is the total number of plays, so 1 means no repeat.
+
+The last six settings apply only when Gap type is Follow my voice. "Check my words" needs a speech recogniser; none is built in yet (section 10).
 
 Some browser voices are online services that receive the text. Default to an on-device voice. Label the others "Online: sends your text to the voice provider" and use one only if the user picks it.
 
@@ -63,6 +72,7 @@ No text may be lost, duplicated or reordered. Joining the phrases gives back the
             (unit = Phrase: gap after every phrase)
           (unit = Sentence: gap here)
         (unit = Paragraph: gap here)
+        (Follow my voice: a listening state replaces every gap)
         then a boundary pause
 
 - A gap follows every play of a unit, including repeats and the last one.
@@ -72,9 +82,23 @@ No text may be lost, duplicated or reordered. Joining the phrases gives back the
 Gap length:
 - Match my line: max(shortest gap, S x speed x multiplier), where S is the measured speaking time of the whole unit. Multiplying by speed means listening at 1.5x still leaves time to say the line at a normal pace.
 - Fixed: the fixed gap.
+- Follow my voice: no timed gap; a listening state replaces the gap.
+
+Follow my voice (Echo only):
+- After a unit is spoken the app enters a listening state instead of the timed gap. It listens through the microphone and moves on only once it has heard the line. With repeats on, every play must be heard.
+- The rule that matters most: the app never moves on by itself until it has heard the line. When unsure, it waits or replays the line. It never skips ahead.
+- "Listen for me to finish": moves on once the user started speaking and then was quiet for "Quiet after finishing" (default 0.8 s). It does not know which words were said.
+- "Check my words" (needs a speech recogniser; not built in yet): moves on once enough of the line's words were heard, in order, and the user was quiet for "Quiet after enough words" (default 0.6 s).
+- Word matching ignores capitals and punctuation, treats "three" and "3" or "it's" and "it is" as equal, and allows near matches, because names and accents are often misheard. A restarted line counts on the second attempt.
+- How strict (Check my words): Relaxed 50%, Normal 70% (default), Strict 90% of the words. At least one of the last two words must also be heard, so a half-finished line doesn't pass. For lines of 1 to 3 words, allow at most one missed word, and always require at least one match.
+- If the user stops for "No words for" (2.5 s) without enough words matching, or says nothing for "Say nothing for" (8 s), replay the line and listen again. After two replays of the same unit, stop replaying, keep listening, and show "Say it again, or press Accept".
+- The last half second of microphone audio from before listening starts is kept, so the first word isn't lost. Nothing is recorded or stored.
+- When the line is heard, playback continues as it would after a gap, including paragraph and chapter pauses.
+- Permission is asked for only when this mode is turned on. If permission is refused or the microphone disconnects, playback pauses and the app offers to switch to timed gaps; it never switches silently.
+- Pausing turns listening off. Resume replays the current unit and listens again.
 
 ## 7. Controls
-"Current unit" means the unit being spoken or, during a gap or boundary pause, the one just spoken. In Shadow mode a unit is a sentence.
+"Current unit" means the unit being spoken or, during a gap, a listening state or boundary pause, the one just spoken. In Shadow mode a unit is a sentence.
 
 - Pause: stops speech or silence at once. Works in every active state.
 - Resume: replays the current unit from its start, then continues. If paused during the countdown, the countdown restarts.
@@ -86,6 +110,7 @@ Gap length:
 - Redo chapter: runs the countdown, then restarts the current chapter from its first sentence. This is the main "retake" button.
 - Jump: choosing a sentence or chapter moves there.
 - Stop: ends playback and returns to the beginning.
+- Accept (while listening): treat the current unit as heard and continue. A large button, shown only while listening; the Enter key does the same; Page Down means Accept while listening and Next otherwise. All other controls work in the listening state as they do in a gap.
 
 Next, Back, Jump and Repeat act immediately and drop any remaining gap or pause.
 
@@ -149,7 +174,7 @@ Example B: the example settings except unit = Sentence and Play each paragraph =
 ## 9. Architecture
 - Vite, React, TypeScript in strict mode, Vitest. Runs entirely in the browser: no backend, accounts or analytics. Scripts stay on the device unless the user chooses an online voice.
 - The parser and playback engine are plain TypeScript with no React or browser imports.
-- The engine receives a Speaker (makes sound) and a Clock (time and timers), so tests can use fakes and the voice can be replaced later.
+- The engine receives a Speaker (makes sound), a Clock (time and timers) and a Listener (the microphone, for Follow my voice), so tests can use fakes and the voice and recogniser can be replaced later.
 - Keep dependencies few. Ask before adding a large one.
 
 ## 10. Known platform problems
@@ -162,3 +187,6 @@ Handle these and test on real devices:
 - Bluetooth earbuds can sleep during silence and clip the first syllable afterwards.
 - Screen wake lock, offline use and installing need HTTPS (localhost is exempt). A phone opening http://<computer's IP> will not have them.
 - Locked-screen playback and earbud buttons are not reliable with browser voices. Do not promise them until real audio files are used.
+- The microphone needs HTTPS on phones, like screen wake lock (localhost is exempt). A phone opening http://<computer's IP> cannot use Follow my voice.
+- A Bluetooth headset microphone usually lowers the sound quality the user hears. Let the user choose the microphone and warn them.
+- No speech recogniser is built in yet: "Check my words" waits for a chosen recogniser behind the Listener interface. Browser speech recognition varies by platform, and some engines send audio online; check current official documentation before relying on one.

@@ -29,6 +29,32 @@ export interface ScriptScreenProps {
   hasPausedSession: boolean;
   onStart(): void;
   onResume(): void;
+  /**
+   * Prompt 4: Follow-my-voice microphone setup. Optional so existing
+   * callers and tests keep compiling.
+   */
+  mic?: MicSetupState;
+  onMicEnable?(): void;
+  onMicDeviceChange?(deviceId: string): void;
+  onMicCheck?(check: 'noise' | 'level' | 'echo'): void;
+}
+
+/** One microphone the browser offered. */
+export interface MicDevice {
+  deviceId: string;
+  label: string;
+  /** True for Bluetooth headset mics, which usually degrade the sound you hear. */
+  bluetooth: boolean;
+}
+
+/** Microphone state for the Follow-my-voice setup panel. */
+export interface MicSetupState {
+  status: 'off' | 'asking' | 'open' | 'refused';
+  message: string | null;
+  devices: MicDevice[];
+  selectedDeviceId: string | null;
+  checkRunning: boolean;
+  checkResult: string | null;
 }
 
 function SentenceRow({ sentence, settings }: { sentence: Sentence; settings: PlaybackSettings }) {
@@ -109,6 +135,10 @@ export default function ScriptScreen(props: ScriptScreenProps) {
     hasPausedSession,
     onStart,
     onResume,
+    mic,
+    onMicEnable,
+    onMicDeviceChange,
+    onMicCheck,
   } = props;
 
   const chapters = useMemo(() => parseScript(scriptText), [scriptText]);
@@ -160,7 +190,9 @@ export default function ScriptScreen(props: ScriptScreenProps) {
       | 'paragraphPause'
       | 'chapterPause'
       | 'countdown'
-      | 'speed',
+      | 'speed'
+      | 'silenceTimeout'
+      | 'finishQuiet',
     min: number,
     max: number,
     step: number,
@@ -305,15 +337,111 @@ export default function ScriptScreen(props: ScriptScreenProps) {
             >
               <option value="match">Match my line — longer lines get longer gaps</option>
               <option value="fixed">Fixed length</option>
+              <option value="follow" disabled={settings.mode !== 'echo'}>
+                Follow my voice — wait until I say the line (Echo mode only)
+              </option>
             </select>
-            {settings.gapType === 'match'
-              ? rangeField('gap-multiplier', 'Gap length', 'gapMultiplier', 0.5, 3, 0.1, (v) =>
-                  `${v.toFixed(1)}× the line`,
-                )
-              : rangeField('fixed-gap', 'Gap length', 'fixedGap', 0.5, 30, 0.5, (v) =>
-                  `${v.toFixed(1)} s`,
-                )}
           </div>
+          {settings.gapType === 'follow' ? (
+            <div className="settings-follow">
+              <p className="hint">
+                Follow my voice listens through your microphone and waits for you to say the
+                line before moving on. Nothing is recorded and nothing leaves this device.
+              </p>
+              {mic === undefined || mic.status !== 'open' ? (
+                <div className="settings-field">
+                  <span className="field-label">Microphone</span>
+                  {mic === undefined || mic.status === 'off' ? (
+                    <button type="button" className="btn" onClick={onMicEnable}>
+                      Turn on the microphone
+                    </button>
+                  ) : mic.status === 'asking' ? (
+                    <p className="hint">
+                      Waiting for permission — allow microphone access in the browser.
+                    </p>
+                  ) : (
+                    <p className="hint problem">
+                      {mic.message ?? 'The microphone was refused.'} You can still start, but
+                      the app will pause and offer to switch to a timed gap.
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <div className="settings-field">
+                  <label className="field-label" htmlFor="mic-device">
+                    Microphone
+                  </label>
+                  <select
+                    id="mic-device"
+                    value={mic.selectedDeviceId ?? ''}
+                    onChange={(e) => onMicDeviceChange?.(e.target.value)}
+                  >
+                    {mic.devices.length === 0 && <option value="">Default microphone</option>}
+                    {mic.devices.map((d) => (
+                      <option key={d.deviceId} value={d.deviceId}>
+                        {d.label}
+                        {d.bluetooth ? ' — Bluetooth (sound quality may drop)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                  {mic.devices.some((d) => d.bluetooth && d.deviceId === mic.selectedDeviceId) && (
+                    <p className="hint problem">
+                      This is a Bluetooth headset microphone. Using it usually lowers the
+                      sound quality you hear — an earpiece plus the built-in microphone works
+                      better.
+                    </p>
+                  )}
+                  <div className="mic-checks">
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={mic.checkRunning}
+                      onClick={() => onMicCheck?.('noise')}
+                    >
+                      Measure room noise
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={mic.checkRunning}
+                      onClick={() => onMicCheck?.('level')}
+                    >
+                      Say one line from where you will stand
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={mic.checkRunning}
+                      onClick={() => onMicCheck?.('echo')}
+                    >
+                      Check for echo
+                    </button>
+                  </div>
+                  {mic.checkRunning ? (
+                    <p className="hint">Measuring…</p>
+                  ) : mic.checkResult !== null ? (
+                    <p className="hint" role="status">
+                      {mic.checkResult}
+                    </p>
+                  ) : null}
+                </div>
+              )}
+              <div className="settings-grid">
+                {rangeField('silence-timeout', 'Say nothing for', 'silenceTimeout', 1, 60, 1, (v) =>
+                  `${v} s → replay the line`,
+                )}
+                {rangeField('finish-quiet', 'After finishing, quiet for', 'finishQuiet', 0.4, 3, 0.1, (v) =>
+                  `${v.toFixed(1)} s → next line`,
+                )}
+              </div>
+            </div>
+          ) : settings.gapType === 'match' ? (
+            rangeField('gap-multiplier', 'Gap length', 'gapMultiplier', 0.5, 3, 0.1, (v) =>
+              `${v.toFixed(1)}× the line`,
+            )
+          ) : (
+            rangeField('fixed-gap', 'Gap length', 'fixedGap', 0.5, 30, 0.5, (v) => `${v.toFixed(1)} s`)
+          )}
 
           {numberField(
             'sentence-plays',
