@@ -1205,6 +1205,68 @@ describe('Follow my voice: the listening state', () => {
     expect(h.engine.getSnapshot().state).toBe('speaking');
   });
 
+  it('words: does not replay while recognition is pending, then asks after a long wait', () => {
+    const h = setupFollow(FOX_SCRIPT, FOLLOW_WORDS);
+    firstListening(h);
+    const call = h.listener.active!;
+    call.handlers.onSpeechStart();
+    call.handlers.onSpeechEnd();
+    call.handlers.onWordsPending?.(true);
+
+    // The 2.5 s "no words" timer must not fire while the recogniser works.
+    h.clock.advance(2500);
+    expect(h.engine.getSnapshot().state).toBe('listening');
+    expect(h.speaker.calls.length).toBe(1); // the line was not replayed
+    expect(h.engine.getSnapshot().listening?.checking).toBe(true);
+
+    // A generous maximum wait eventually asks again; it still never skips.
+    h.clock.advance(60000);
+    expect(h.engine.getSnapshot().state).toBe('listening');
+    expect(h.speaker.calls.length).toBe(1);
+    expect(h.engine.getSnapshot().listening?.phase).toBe('try-again');
+    expect(h.engine.getSnapshot().listening?.checking).toBe(false);
+
+    // Accept keeps working while it was checking, and after the long wait.
+    h.engine.accept();
+    expect(h.engine.getSnapshot().listening?.phase).toBe('heard');
+    h.clock.advance(400);
+    expect(h.engine.getSnapshot().state).toBe('speaking');
+  });
+
+  it('words: Accept still works while recognition is pending', () => {
+    const h = setupFollow(FOX_SCRIPT, FOLLOW_WORDS);
+    firstListening(h);
+    const call = h.listener.active!;
+    call.handlers.onSpeechStart();
+    call.handlers.onSpeechEnd();
+    call.handlers.onWordsPending?.(true);
+    h.clock.advance(1000);
+    expect(h.engine.getSnapshot().listening?.checking).toBe(true);
+    h.engine.accept();
+    expect(h.engine.getSnapshot().listening?.phase).toBe('heard');
+    expect(h.engine.getSnapshot().listening?.checking).toBe(false);
+    h.clock.advance(400);
+    expect(h.engine.getSnapshot().state).toBe('speaking');
+  });
+
+  it('words: a result arriving after Checking clears the checking state', () => {
+    const h = setupFollow(FOX_SCRIPT, FOLLOW_WORDS);
+    firstListening(h);
+    const call = h.listener.active!;
+    call.handlers.onSpeechStart();
+    call.handlers.onSpeechEnd();
+    call.handlers.onWordsPending?.(true);
+    h.clock.advance(1000);
+    expect(h.engine.getSnapshot().listening?.checking).toBe(true);
+
+    call.handlers.onWords(['the', 'quick', 'brown', 'fox', 'jumps', 'over', 'the', 'lazy', 'dog']);
+    expect(h.engine.getSnapshot().listening?.checking).toBe(false);
+    h.clock.advance(600);
+    expect(h.engine.getSnapshot().listening?.phase).toBe('heard');
+    h.clock.advance(400);
+    expect(h.engine.getSnapshot().state).toBe('speaking');
+  });
+
   // --- controls while listening -------------------------------------------
 
   it('Pause during listening stops the microphone, and Resume re-speaks the unit', () => {
@@ -1436,5 +1498,83 @@ describe('Follow my voice: the listening state', () => {
     expect(h.engine.getSnapshot().listening?.phase).toBe('heard');
     h.clock.advance(400);
     expect(h.engine.getSnapshot().state).toBe('finished');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Back across chapters
+// ---------------------------------------------------------------------------
+
+describe('Back across chapters', () => {
+  const BACK_SETTINGS = {
+    ...EXAMPLE_A_SETTINGS,
+    countdown: 0,
+    sentencePlays: 1,
+    paragraphPlays: 1,
+    chapterPlays: 1,
+  };
+
+  function firstSentenceOf(chapter: number) {
+    const h = setup(
+      `# Short
+Only sentence.
+
+# Long
+First here. Second here. Third here.`,
+      BACK_SETTINGS,
+    );
+    h.engine.jumpToChapter(chapter);
+    h.engine.play();
+    expect(h.engine.getSnapshot().state).toBe('speaking');
+    return h;
+  }
+
+  it('goes to the last sentence of a shorter previous chapter', () => {
+    const h = firstSentenceOf(1);
+    expect(h.engine.getSnapshot().position).toMatchObject({
+      chapter: 1,
+      paragraph: 0,
+      sentence: 0,
+    });
+    h.engine.back();
+    expect(h.engine.getSnapshot().position).toMatchObject({
+      chapter: 0,
+      chapterPlay: 1,
+      paragraph: 0,
+      paragraphPlay: 1,
+      sentence: 0,
+      sentencePlay: 1,
+      item: 0,
+    });
+    expect(h.speaker.calls[h.speaker.calls.length - 1].text).toBe('Only sentence.');
+  });
+
+  it('goes to the last sentence of a longer previous chapter', () => {
+    const h = setup(
+      `# Long
+A one. B two. C three.
+
+# Short
+D four.`,
+      BACK_SETTINGS,
+    );
+    h.engine.jumpToChapter(1);
+    h.engine.play();
+    expect(h.engine.getSnapshot().position).toMatchObject({
+      chapter: 1,
+      paragraph: 0,
+      sentence: 0,
+    });
+    h.engine.back();
+    expect(h.engine.getSnapshot().position).toMatchObject({
+      chapter: 0,
+      chapterPlay: 1,
+      paragraph: 0,
+      paragraphPlay: 1,
+      sentence: 2,
+      sentencePlay: 1,
+      item: 0,
+    });
+    expect(h.speaker.calls[h.speaker.calls.length - 1].text).toBe('C three.');
   });
 });

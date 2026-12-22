@@ -374,7 +374,9 @@ export default function PrompterScreen(props: PrompterScreenProps) {
                 ? 'Good — moving on'
                 : listening.phase === 'try-again'
                   ? 'Say it again, or press Accept'
-                  : 'Say the line out loud'}
+                  : listening.checking === true
+                    ? 'Checking...'
+                    : 'Say the line out loud'}
             </span>
             <div
               className="mic-meter"

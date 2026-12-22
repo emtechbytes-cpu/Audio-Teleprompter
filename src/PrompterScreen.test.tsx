@@ -197,6 +197,30 @@ describe('PrompterScreen', () => {
     expect(html).toContain('Say the line out loud');
   });
 
+  it('shows Checking... while the recogniser is still working on the line', () => {
+    const html = renderToStaticMarkup(
+      <PrompterScreen
+        {...baseProps}
+        onAccept={() => {}}
+        snapshot={snap({
+          state: 'listening',
+          listening: {
+            phase: 'your-turn',
+            speechStarted: true,
+            level: 0.4,
+            heardWords: [],
+            matchedWords: [],
+            missedWords: [],
+            replays: 0,
+            checking: true,
+          },
+        })}
+      />,
+    );
+    expect(html).toContain('Checking...');
+    expect(html).toContain('Accept'); // still usable while checking
+  });
+
   it('shows HEARD briefly after the line was heard', () => {
     const html = renderToStaticMarkup(
       <PrompterScreen {...baseProps} snapshot={listeningSnap('heard')} />,

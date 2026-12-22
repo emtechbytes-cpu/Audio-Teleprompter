@@ -11,6 +11,7 @@ import type { Chapter } from './parser';
 import { DEFAULT_SETTINGS, PlaybackEngine } from './engine';
 import type { Clock, EngineSnapshot, PlaybackSettings } from './engine';
 import { isBluetoothMic } from './browserListener';
+import { openMicCapture } from './micCapture';
 import { WhisperListener } from './whisperListener';
 import type { Transcriber, WhisperDeps, WhisperDevice } from './whisperListener';
 import { createBrowserSpeaker } from './browserSpeaker';
@@ -33,6 +34,7 @@ import type { WakeLockApiLike } from './wakeLock';
 import { shouldPauseOnHide } from './backgroundPause';
 import { applyWaitingUpdate, registerPwa, shouldOfferUpdate } from './pwa';
 import type { PwaRegistrationLike, PwaWorkerLike } from './pwa';
+import { timerFramePump } from './framePump';
 // Prompt 7: the optional take log. Off by default; nothing below runs while
 // it is off, so existing behaviour is unchanged.
 import { TakeLogPanel } from './TakeLogPanel';
@@ -72,7 +74,7 @@ type AsrCall = (audio: Float32Array, options: Record<string, unknown>) => Promis
  * WebGPU is unavailable. The model downloads once from the Hugging Face CDN
  * and is cached by the browser; after that it runs fully offline.
  */
-async function loadWhisper(modelId: string, device: WhisperDevice): Promise<Transcriber> {
+export async function loadWhisper(modelId: string, device: WhisperDevice): Promise<Transcriber> {
   const { pipeline } = await loadTransformers();
   let asr: AsrCall;
   try {
@@ -85,7 +87,9 @@ async function loadWhisper(modelId: string, device: WhisperDevice): Promise<Tran
     })) as unknown as AsrCall;
   }
   return async (audio: Float32Array): Promise<{ text: string }> => {
-    const out = await asr(audio, { language: 'en', task: 'transcribe' });
+    // Whisper-base.en is English-only and Transformers.js rejects language/task
+    // options for those models. The audio is already resampled to 16 kHz mono.
+    const out = await asr(audio, {});
     const parts = Array.isArray(out) ? out : [out];
     const text = parts
       .map((part) => {
@@ -377,23 +381,13 @@ export default function App() {
     if (listenerRef.current === null) {
       const deps: WhisperDeps = {
         getUserMedia: (constraints) => navigator.mediaDevices.getUserMedia(constraints),
-        openAnalyser: (stream) => {
-          const ctx = new AudioContext();
-          micSampleRateRef.current = ctx.sampleRate;
-          const source = ctx.createMediaStreamSource(stream);
-          const analyser = ctx.createAnalyser();
-          analyser.fftSize = 2048;
-          source.connect(analyser);
-          return {
-            analyser,
-            dispose: () => {
-              source.disconnect();
-              void ctx.close();
-            },
-          };
+        openAnalyser: async (stream) => {
+          const opened = await openMicCapture(stream);
+          micSampleRateRef.current = opened.sampleRate;
+          return opened;
         },
-        scheduleFrame: (fn) => window.setInterval(fn, 50),
-        cancelFrame: (id) => window.clearInterval(id),
+        scheduleFrame: timerFramePump.scheduleFrame,
+        cancelFrame: timerFramePump.cancelFrame,
         enumerateDevices: () => navigator.mediaDevices.enumerateDevices(),
         // Part C: the recogniser side — loaded on demand, see loadWhisper.
         loadTranscriber: (modelId, device) => loadWhisper(modelId, device),

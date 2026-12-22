@@ -3,10 +3,16 @@
  * faked out entirely: getUserMedia, the analyser and the frame pump are all
  * injected, so these run in the plain node test environment.
  */
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BrowserListener, isBluetoothMic } from './browserListener';
-import type { AnalyserLike, BrowserListenerDeps, OpenAnalyser } from './browserListener';
+import type {
+  AnalyserLike,
+  AudioCapture,
+  BrowserListenerDeps,
+  OpenAnalyser,
+} from './browserListener';
 import type { ListenerHandlers } from './engine';
+import { FRAME_INTERVAL_MS, timerFramePump } from './framePump';
 
 // --- fakes ------------------------------------------------------------------
 
@@ -33,6 +39,16 @@ class FakeAnalyser implements AnalyserLike {
     const rms = this.levels[Math.min(this.frame, this.levels.length - 1)] ?? 0;
     this.frame += 1;
     for (let i = 0; i < buf.length; i++) buf[i] = rms;
+  }
+}
+
+class FakeCapture implements AudioCapture {
+  private callback: ((samples: Float32Array) => void) | null = null;
+  onSamples(callback: (samples: Float32Array) => void): void {
+    this.callback = callback;
+  }
+  emit(samples: Float32Array | number[]): void {
+    this.callback?.(samples instanceof Float32Array ? samples : new Float32Array(samples));
   }
 }
 
@@ -90,6 +106,7 @@ interface FakeEnv {
   deps: BrowserListenerDeps;
   scheduler: FakeScheduler;
   analyser: FakeAnalyser;
+  capture: FakeCapture;
   stream: FakeStream;
   disposed: boolean;
   constraints: MediaStreamConstraints | null;
@@ -99,11 +116,13 @@ interface FakeEnv {
 function makeEnv(): FakeEnv {
   const scheduler = new FakeScheduler();
   const analyser = new FakeAnalyser();
+  const capture = new FakeCapture();
   const stream = new FakeStream();
   const env: FakeEnv = {
     deps: null as unknown as BrowserListenerDeps,
     scheduler,
     analyser,
+    capture,
     stream,
     disposed: false,
     constraints: null,
@@ -117,6 +136,7 @@ function makeEnv(): FakeEnv {
     },
     openAnalyser: (): OpenAnalyser => ({
       analyser,
+      capture,
       dispose: () => {
         env.disposed = true;
       },
@@ -194,11 +214,11 @@ describe('BrowserListener', () => {
     expect(handlers.log).toEqual([]);
   });
 
-  it('the pre-roll keeps the last half second and drains once', async () => {
+  it('the pre-roll keeps the last half second of continuous capture and drains once', async () => {
     const env = makeEnv();
     const listener = await openListener(env);
-    env.analyser.levels = new Array(600).fill(0.25); // audio from before listen()
-    env.scheduler.pumpFrames(600); // far more than 24000 samples total
+    // Audio from before listen(), delivered continuously rather than polled.
+    env.capture.emit(new Float32Array(30000).fill(0.25));
     const handlers = recordHandlers();
     listener.listen('Hello there.', handlers);
     const pre = listener.drainPreRoll();
@@ -263,6 +283,43 @@ describe('BrowserListener', () => {
     expect(env.scheduler.pending).toBe(0);
     expect(env.stream.tracks[0].stopped).toBe(true);
     expect(env.disposed).toBe(true);
+  });
+});
+
+// Prompt 7 bug fix: App's real timer wiring must be one-shot. BrowserListener
+// schedules the next frame inside the previous one, so a repeating interval
+// would add an extra timer on every tick and freeze the app.
+describe('the real timer frame pump', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('keeps exactly one frame timer pending across ticks, and none after close', async () => {
+    vi.useFakeTimers();
+    const analyser = new FakeAnalyser();
+    const stream = new FakeStream();
+    const listener = new BrowserListener({
+      getUserMedia: async () => stream as unknown as MediaStream,
+      openAnalyser: (): OpenAnalyser => ({
+        analyser,
+        capture: { onSamples: () => undefined },
+        dispose: () => undefined,
+      }),
+      scheduleFrame: timerFramePump.scheduleFrame,
+      cancelFrame: timerFramePump.cancelFrame,
+      enumerateDevices: async () => [],
+    });
+
+    await listener.open();
+    expect(vi.getTimerCount()).toBe(1);
+
+    for (let i = 0; i < 10; i++) {
+      vi.advanceTimersByTime(FRAME_INTERVAL_MS);
+      expect(vi.getTimerCount()).toBe(1);
+    }
+
+    listener.close();
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 

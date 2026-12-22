@@ -19,20 +19,33 @@ export interface AnalyserLike {
   getFloatTimeDomainData(buf: Float32Array): void;
 }
 
+/** Continuous mono microphone samples, in order, as they arrive. */
+export interface AudioCapture {
+  /** Called once after open() to start delivery of consecutive PCM blocks. */
+  onSamples(callback: (samples: Float32Array) => void): void;
+}
+
 export interface OpenAnalyser {
   analyser: AnalyserLike;
+  /**
+   * Continuous audio capture. The analyser is only for level metering and
+   * speech start/end detection; recognition and pre-roll use every sample
+   * from here, so 50 ms polling cannot lose ~15% of the microphone audio.
+   */
+  capture: AudioCapture;
   dispose(): void;
 }
 
 /**
  * Everything this module needs from the browser, injected so tests can fake
  * it. App.tsx wires the real implementations: getUserMedia, an AudioContext
- * with an AnalyserNode, and a ~50 ms interval as the frame pump.
+ * with an AnalyserNode and an AudioWorklet capture, and a one-shot ~50 ms
+ * timer as the frame pump.
  */
 export interface BrowserListenerDeps {
   getUserMedia(constraints: MediaStreamConstraints): Promise<MediaStream>;
-  openAnalyser(stream: MediaStream): OpenAnalyser;
-  /** Frame pump. Tests pump by hand; the browser uses a timer. */
+  openAnalyser(stream: MediaStream): OpenAnalyser | Promise<OpenAnalyser>;
+  /** Frame pump. Tests pump by hand; the browser uses a one-shot timer. */
   scheduleFrame(fn: () => void): number;
   cancelFrame(id: number): void;
   /**
@@ -43,7 +56,7 @@ export interface BrowserListenerDeps {
 }
 
 /** 24000 samples is about half a second at 48 kHz (0.55 s at 44.1 kHz). */
-const PREROLL_SAMPLES = 24000;
+export const PREROLL_SAMPLES = 24000;
 /** Two frames above the threshold (~100 ms at 50 ms frames) counts as speech. */
 const START_FRAMES = 2;
 /** Five frames below the threshold (~250 ms at 50 ms frames) ends speech. */
@@ -109,10 +122,11 @@ export class BrowserListener implements Listener {
   private readonly preRing = new Float32Array(PREROLL_SAMPLES);
   private preCount = 0;
   private prePos = 0;
-  // Part C hook: a recogniser subclass sets this to tap each analyser frame
-  // while a listening session is live. The Float32Array is reused between
-  // calls — copy anything you keep. RAM only, never written anywhere.
-  protected frameSink: ((data: Float32Array) => void) | null = null;
+  // Part C hook: a recogniser subclass sets this to receive the continuous
+  // microphone samples while a listening session is live. Blocks are fresh
+  // from the capture (or a fake in tests); copy anything you keep. RAM only,
+  // never written anywhere.
+  protected sampleSink: ((data: Float32Array) => void) | null = null;
 
   constructor(deps: BrowserListenerDeps) {
     this.deps = deps;
@@ -145,7 +159,24 @@ export class BrowserListener implements Listener {
       throw new Error(describeGetUserMediaError(e));
     }
     this.stream = stream;
-    this.opened = this.deps.openAnalyser(stream);
+    let opened: OpenAnalyser;
+    try {
+      opened = await this.deps.openAnalyser(stream);
+    } catch (e) {
+      for (const track of stream.getTracks()) track.stop();
+      this.stream = null;
+      throw e instanceof Error && e.message.trim() !== ''
+        ? e
+        : new Error('The microphone could not start.');
+    }
+    if (this.stream !== stream) {
+      // close() or another open() overtook this await; drop the stale capture.
+      opened.dispose();
+      for (const track of stream.getTracks()) track.stop();
+      return;
+    }
+    this.opened = opened;
+    opened.capture.onSamples((samples) => this.onAudioSamples(samples));
     // A track that ends mid-session (unplugged, revoked) is a lost microphone:
     // the engine pauses and offers timed gaps.
     for (const track of stream.getTracks()) {
@@ -304,6 +335,18 @@ export class BrowserListener implements Listener {
 
   // --- internals -----------------------------------------------------------
 
+  /**
+   * Every continuous microphone block: the half-second pre-roll is kept for
+   * the next listening session, and a live recogniser gets the raw samples.
+   */
+  private onAudioSamples(samples: Float32Array): void {
+    if (this.opened === null) return;
+    this.pushPreRoll(samples);
+    if (this.session !== null && this.sampleSink !== null) {
+      this.sampleSink(samples);
+    }
+  }
+
   private startFrames(): void {
     const loop = (): void => {
       this.tick();
@@ -329,11 +372,7 @@ export class BrowserListener implements Listener {
       if (s !== null) s.handlers.onError(message);
       return;
     }
-    this.pushPreRoll(this.buf);
     const s = this.session;
-    if (s !== null && this.frameSink !== null) {
-      this.frameSink(this.buf); // reused buffer: the sink copies what it keeps
-    }
     if (s === null) {
       // Nobody is listening: the noise floor keeps adapting, nothing else.
       this.adaptFloor(level);

@@ -7,8 +7,9 @@
 import { describe, expect, it } from 'vitest';
 import { WhisperListener, WHISPER_MODEL, WHISPER_DEVICE } from './whisperListener';
 import type { Transcriber, WhisperDeps, WhisperDevice } from './whisperListener';
-import type { AnalyserLike, OpenAnalyser } from './browserListener';
+import type { AnalyserLike, AudioCapture, OpenAnalyser } from './browserListener';
 import type { ListenerHandlers } from './engine';
+import { matchLine } from './wordMatch';
 
 // --- fakes (the microphone harness, as in browserListener.test.ts) ---------
 
@@ -40,10 +41,24 @@ class FakeAnalyser implements AnalyserLike {
   get levels(): number[] {
     return this._levels;
   }
+  /** The level the next getFloatTimeDomainData() call will report. */
+  get currentLevel(): number {
+    return this._levels[Math.min(this.frame, this._levels.length - 1)] ?? 0;
+  }
   getFloatTimeDomainData(buf: Float32Array): void {
     const rms = this._levels[Math.min(this.frame, this._levels.length - 1)] ?? 0;
     this.frame += 1;
     for (let i = 0; i < buf.length; i++) buf[i] = rms;
+  }
+}
+
+class FakeCapture implements AudioCapture {
+  private callback: ((samples: Float32Array) => void) | null = null;
+  onSamples(callback: (samples: Float32Array) => void): void {
+    this.callback = callback;
+  }
+  emit(samples: Float32Array | number[]): void {
+    this.callback?.(samples instanceof Float32Array ? samples : new Float32Array(samples));
   }
 }
 
@@ -79,20 +94,24 @@ class FakeScheduler {
 interface HandlerLog {
   log: string[];
   words: string[][];
+  pending: boolean[];
 }
 
 function recordHandlers(): ListenerHandlers & HandlerLog {
   const log: string[] = [];
   const words: string[][] = [];
+  const pending: boolean[] = [];
   return {
     log,
     words,
+    pending,
     onSpeechStart: () => log.push('start'),
     onSpeechEnd: () => log.push('end'),
     onWords: (w) => {
       log.push('words');
       words.push(w);
     },
+    onWordsPending: (p) => pending.push(p),
     onLevel: () => undefined,
     onDeviceLost: (r) => log.push('lost:' + r),
     onError: (m) => log.push('error:' + m),
@@ -103,6 +122,7 @@ interface WhisperFake {
   deps: WhisperDeps;
   scheduler: FakeScheduler;
   analyser: FakeAnalyser;
+  capture: FakeCapture;
   stream: FakeStream;
   /** Scripted transcripts, consumed in order by each transcriber call. */
   transcripts: string[];
@@ -120,11 +140,13 @@ interface WhisperFake {
 function makeWhisperEnv(): WhisperFake {
   const scheduler = new FakeScheduler();
   const analyser = new FakeAnalyser();
+  const capture = new FakeCapture();
   const stream = new FakeStream();
   const env: WhisperFake = {
     deps: null as unknown as WhisperDeps,
     scheduler,
     analyser,
+    capture,
     stream,
     transcripts: [''],
     loaded: [],
@@ -140,6 +162,7 @@ function makeWhisperEnv(): WhisperFake {
     getUserMedia: async () => stream as unknown as MediaStream,
     openAnalyser: (): OpenAnalyser => ({
       analyser,
+      capture,
       dispose: () => undefined,
     }),
     scheduleFrame: (fn) => scheduler.schedule(fn),
@@ -187,6 +210,18 @@ function flush(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+/**
+ * Pump `n` ~50 ms frames. Each frame also delivers the continuous 2400-
+ * sample block (48 kHz) the real AudioWorklet capture would provide, at the
+ * level the analyser is about to report for that frame.
+ */
+function pumpFrames(env: WhisperFake, n: number): void {
+  for (let i = 0; i < n; i += 1) {
+    env.capture.emit(new Float32Array(2400).fill(env.analyser.currentLevel));
+    env.scheduler.pump();
+  }
+}
+
 // A burst: 2 quiet, 3 loud (start), 5 quiet (end). Frames are 2048 samples.
 const BURST_LEVELS = [0.001, 0.001, 0.5, 0.5, 0.5, 0.001, 0.001, 0.001, 0.001, 0.001];
 
@@ -199,7 +234,7 @@ describe('WhisperListener', () => {
     env.analyser.levels = BURST_LEVELS;
     const handlers = recordHandlers();
     listener.listen('The quick brown fox.', handlers);
-    env.scheduler.pumpFrames(BURST_LEVELS.length);
+    pumpFrames(env, BURST_LEVELS.length);
     await flush();
     expect(handlers.log).toEqual(['start', 'end']);
     expect(handlers.words).toEqual([]);
@@ -214,7 +249,7 @@ describe('WhisperListener', () => {
     env.analyser.levels = BURST_LEVELS;
     const handlers = recordHandlers();
     listener.listen('The quick brown fox jumps.', handlers);
-    env.scheduler.pumpFrames(BURST_LEVELS.length);
+    pumpFrames(env, BURST_LEVELS.length);
     await flush();
     expect(handlers.log).toEqual(['start', 'end', 'words']);
     expect(handlers.words).toEqual([['the', 'quick', 'brown', 'fox', 'jumps']]);
@@ -235,12 +270,12 @@ describe('WhisperListener', () => {
     env.analyser.levels = BURST_LEVELS;
     const first = recordHandlers();
     listener.listen('First line.', first);
-    env.scheduler.pumpFrames(BURST_LEVELS.length);
+    pumpFrames(env, BURST_LEVELS.length);
     await flush();
     const second = recordHandlers();
     listener.listen('Second line.', second);
     env.analyser.levels = BURST_LEVELS; // re-assign: the frame script restarts
-    env.scheduler.pumpFrames(BURST_LEVELS.length);
+    pumpFrames(env, BURST_LEVELS.length);
     await flush();
     expect(env.loaded.length).toBe(1); // one download, not two
     expect(env.transcribeCalls).toBe(2);
@@ -254,17 +289,57 @@ describe('WhisperListener', () => {
     const listener = await openWhisper(env, true);
     // Audio from before listen(): fills the half-second pre-roll.
     env.analyser.levels = new Array(120).fill(0.001);
-    env.scheduler.pumpFrames(120);
+    pumpFrames(env, 120);
     env.analyser.frame = 0; // the burst script starts at frame 0 again
     env.analyser.levels = BURST_LEVELS;
     const handlers = recordHandlers();
     listener.listen('Hello there.', handlers);
-    env.scheduler.pumpFrames(BURST_LEVELS.length);
+    pumpFrames(env, BURST_LEVELS.length);
     await flush();
     expect(env.resampled.length).toBe(1);
     // Pre-roll (24000) + burst frames (>= 3 loud frames) — clearly more than
     // the burst alone.
     expect(env.resampled[0].length).toBeGreaterThan(24000);
+  });
+
+  it('captures audio from before speech is detected, without dropping frames', async () => {
+    const env = makeWhisperEnv();
+    env.transcripts = ['hello there'];
+    const listener = await openWhisper(env, true);
+    // 9 frames: 2 quiet, 2 loud (speech start detected on the second), 5 quiet (end).
+    env.analyser.levels = [0.001, 0.001, 0.5, 0.5, 0.001, 0.001, 0.001, 0.001, 0.001];
+    const handlers = recordHandlers();
+    listener.listen('Hello there.', handlers);
+    pumpFrames(env, 9);
+    await flush();
+    expect(env.resampled.length).toBe(1);
+    // Every one of the 9 frames (2400 samples at 48 kHz / 50 ms) is sent to
+    // the recogniser, including the frames before speech was detected.
+    expect(env.resampled[0].length).toBe(9 * 2400);
+  });
+
+  it('keeps the half second before speech is detected', async () => {
+    const env = makeWhisperEnv();
+    env.transcripts = ['hello there'];
+    const listener = await openWhisper(env, true);
+    // 20 quiet frames (> half a second), 2 loud frames (start), 5 quiet (end).
+    env.analyser.levels = [
+      ...new Array(20).fill(0.001),
+      0.5,
+      0.5,
+      0.001,
+      0.001,
+      0.001,
+      0.001,
+      0.001,
+    ];
+    const handlers = recordHandlers();
+    listener.listen('Hello there.', handlers);
+    pumpFrames(env, 27);
+    await flush();
+    expect(env.resampled.length).toBe(1);
+    // The rolling half second (24000) plus the 5 frames after speech started.
+    expect(env.resampled[0].length).toBe(24000 + 5 * 2400);
   });
 
   it('stop() before the transcript arrives drops the words', async () => {
@@ -281,7 +356,7 @@ describe('WhisperListener', () => {
     env.analyser.levels = BURST_LEVELS;
     const handlers = recordHandlers();
     const handle = listener.listen('Too late.', handlers);
-    env.scheduler.pumpFrames(BURST_LEVELS.length);
+    pumpFrames(env, BURST_LEVELS.length);
     handle.stop(); // the engine moved on before the model answered
     release();
     await flush();
@@ -296,7 +371,7 @@ describe('WhisperListener', () => {
     env.analyser.levels = BURST_LEVELS;
     const handlers = recordHandlers();
     listener.listen('Hello there.', handlers);
-    env.scheduler.pumpFrames(BURST_LEVELS.length);
+    pumpFrames(env, BURST_LEVELS.length);
     await flush();
     const errors = handlers.log.filter((l) => l.startsWith('error:'));
     expect(errors.length).toBeGreaterThan(0);
@@ -310,14 +385,14 @@ describe('WhisperListener', () => {
     env.analyser.levels = BURST_LEVELS;
     const handlers = recordHandlers();
     listener.listen('Hello there.', handlers);
-    env.scheduler.pumpFrames(BURST_LEVELS.length);
+    pumpFrames(env, BURST_LEVELS.length);
     await flush();
     const errors = handlers.log.filter((l) => l.startsWith('error:'));
     expect(errors.length).toBe(1);
     expect(errors[0]).toContain('could not be recognised');
   });
 
-  it('two bursts transcribe separately (a stumble and a restart)', async () => {
+  it('keeps all words from two bursts in order (a stumble and a restart)', async () => {
     const env = makeWhisperEnv();
     env.transcripts = ['the quick', 'the quick brown fox'];
     const listener = await openWhisper(env, true);
@@ -325,12 +400,56 @@ describe('WhisperListener', () => {
     env.analyser.levels = [0.5, 0.5, 0.001, 0.001, 0.001, 0.001, 0.001, 0.5, 0.5, 0.001, 0.001, 0.001, 0.001, 0.001];
     const handlers = recordHandlers();
     listener.listen('The quick brown fox.', handlers);
-    env.scheduler.pumpFrames(14);
+    pumpFrames(env, 14);
     await flush();
     expect(env.transcribeCalls).toBe(2);
     expect(handlers.words.length).toBe(2);
+    // Each report is the whole listening session so far, in order, so a
+    // restarted line still contains the full line.
     expect(handlers.words[0]).toEqual(['the', 'quick']);
-    expect(handlers.words[1]).toEqual(['the', 'quick', 'brown', 'fox']);
+    expect(handlers.words[1]).toEqual(['the', 'quick', 'the', 'quick', 'brown', 'fox']);
+    // The restarted line passes the same matcher the engine uses.
+    expect(matchLine('The quick brown fox.', handlers.words[1].join(' ')).matched).toBe(true);
+  });
+
+  it('keeps the first half of a line when a second burst continues it', async () => {
+    const env = makeWhisperEnv();
+    env.transcripts = ['the quick', 'brown fox jumps'];
+    const listener = await openWhisper(env, true);
+    env.analyser.levels = [0.5, 0.5, 0.001, 0.001, 0.001, 0.001, 0.001, 0.5, 0.5, 0.001, 0.001, 0.001, 0.001, 0.001];
+    const handlers = recordHandlers();
+    listener.listen('The quick brown fox jumps.', handlers);
+    pumpFrames(env, 14);
+    await flush();
+    expect(env.transcribeCalls).toBe(2);
+    expect(handlers.words[0]).toEqual(['the', 'quick']);
+    expect(handlers.words[1]).toEqual(['the', 'quick', 'brown', 'fox', 'jumps']);
+    expect(
+      matchLine('The quick brown fox jumps.', handlers.words[1].join(' ')).matched,
+    ).toBe(true);
+  });
+
+  it('signals that recognition is pending before the result arrives', async () => {
+    const env = makeWhisperEnv();
+    env.transcripts = ['hello there'];
+    let release = (): void => undefined;
+    env.gate = {
+      promise: new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+      release: () => release(),
+    };
+    const listener = await openWhisper(env, true);
+    env.analyser.levels = BURST_LEVELS;
+    const handlers = recordHandlers();
+    listener.listen('Hello there.', handlers);
+    pumpFrames(env, BURST_LEVELS.length);
+    // The engine gets the pending signal immediately, before any words.
+    expect(handlers.pending).toEqual([true]);
+    expect(handlers.words).toEqual([]);
+    release();
+    await flush();
+    expect(handlers.words[0]).toEqual(['hello', 'there']);
   });
 
   it('a running session keeps the mode it started with', async () => {
@@ -341,7 +460,7 @@ describe('WhisperListener', () => {
     const handlers = recordHandlers();
     listener.listen('Still counting.', handlers);
     listener.setWordsMode(false); // switched off mid-session
-    env.scheduler.pumpFrames(BURST_LEVELS.length);
+    pumpFrames(env, BURST_LEVELS.length);
     await flush();
     expect(handlers.words.length).toBe(1); // the started session still transcribes
   });
@@ -354,7 +473,7 @@ describe('WhisperListener', () => {
     const handlers = recordHandlers();
     listener.listen('After close.', handlers);
     listener.close();
-    env.scheduler.pumpFrames(BURST_LEVELS.length);
+    pumpFrames(env, BURST_LEVELS.length);
     await flush();
     expect(handlers.words).toEqual([]);
     expect(env.stream.tracks[0].stopped).toBe(true);

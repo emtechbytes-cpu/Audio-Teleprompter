@@ -64,6 +64,13 @@ export interface ListenerHandlers {
   onSpeechEnd(): void;
   /** Words recognised so far for the expected line ("Check my words" mode). */
   onWords(words: string[]): void;
+  /**
+   * "Check my words": the recogniser started working on the utterance
+   * (true), or finished without producing words (false). A normal result
+   * ends the wait through onWords(). While a result is pending the engine
+   * does not run its "no words" replay timer.
+   */
+  onWordsPending?(pending: boolean): void;
   /** Current microphone level, 0 to 1, for the level meter. */
   onLevel(level: number): void;
   /** The microphone is gone mid-session (unplugged, permission revoked). */
@@ -230,6 +237,11 @@ export interface ListeningInfo {
   missedWords: string[];
   /** Automatic replays used so far for this unit (see MAX_LISTEN_REPLAYS). */
   replays: number;
+  /**
+   * "Check my words": the recogniser is still working on what was just said.
+   * The screen shows "Checking..." and Accept keeps working.
+   */
+  checking?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -259,6 +271,14 @@ const MAX_LISTEN_REPLAYS = 2;
  * the user finishing (Part C goal).
  */
 const HEARD_CONFIRM_MS = 400;
+
+/**
+ * "Check my words": a transcription (including a first-time model load) can
+ * take a while. While a result is pending, the normal "no words" replay timer
+ * is suspended. After this generous maximum the app stops waiting and asks
+ * the user to say the line again or press Accept; it never skips ahead.
+ */
+const MAX_RECOGNITION_WAIT_MS = 15000;
 
 // ---------------------------------------------------------------------------
 // The engine
@@ -337,6 +357,12 @@ export class PlaybackEngine {
   private listenMatch: WordMatchResult | null = null;
   /** The phase word shown while listening. */
   private listenPhase: 'your-turn' | 'heard' | 'try-again' = 'your-turn';
+  /** "Check my words": a recogniser result is still pending for this burst. */
+  private listenWordsPending = false;
+  /** Shown on the prompter as "Checking...". */
+  private listenChecking = false;
+  /** Generous cap on waiting for a pending recogniser result. */
+  private listenMaxWaitTimerId: number | null = null;
 
   private listeners: Array<(s: EngineSnapshot) => void> = [];
 
@@ -705,6 +731,7 @@ export class PlaybackEngine {
               matchedWords: this.listenMatch?.matchedWords ?? [],
               missedWords: this.listenMatch?.missedWords ?? [],
               replays: this.listenReplays,
+              checking: this.listenChecking,
             }
           : null,
     };
@@ -1010,6 +1037,8 @@ export class PlaybackEngine {
     this.listenMatch = null;
     this.listenLevel = 0;
     this.listenPhase = 'your-turn';
+    this.listenWordsPending = false;
+    this.listenChecking = false;
     this.clearListenTimers();
     this.state = 'listening';
     if (this.listener === null) {
@@ -1047,6 +1076,14 @@ export class PlaybackEngine {
         },
         onWords: (words: string[]) => {
           if (stale()) return;
+          // A normal result ends the pending wait. Clear the generous cap and
+          // the "Checking..." state before updating the match.
+          this.listenWordsPending = false;
+          this.listenChecking = false;
+          if (this.listenMaxWaitTimerId !== null) {
+            this.clock.clearTimeout(this.listenMaxWaitTimerId);
+            this.listenMaxWaitTimerId = null;
+          }
           this.listenHeardWords = words;
           if (this.settings.howItChecks === 'words') {
             this.listenMatch = matchLine(
@@ -1060,6 +1097,39 @@ export class PlaybackEngine {
               // follows soon after the user finishes (the brief's target is
               // within about a second). The decision is still re-checked when
               // the timer fires.
+              this.armListenEvaluateTimer(run, attempt);
+            } else if (this.listenPhase !== 'try-again') {
+              // A result that arrived after the long wait is too late to
+              // trigger a replay; keep listening and let the user try or
+              // Accept. Otherwise restart the normal "no words" count now,
+              // after the result, so slow recognition is not a false replay.
+              this.armListenEvaluateTimer(run, attempt);
+            }
+          }
+        },
+        onWordsPending: (pending: boolean) => {
+          if (stale()) return;
+          if (pending) {
+            this.listenWordsPending = true;
+            this.listenChecking = true;
+            // Suspend the no-words/replay timer while the recogniser works.
+            if (this.listenQuietTimerId !== null) {
+              this.clock.clearTimeout(this.listenQuietTimerId);
+              this.listenQuietTimerId = null;
+            }
+            this.armListenMaxWait(run, attempt);
+          } else {
+            this.listenWordsPending = false;
+            this.listenChecking = false;
+            if (this.listenMaxWaitTimerId !== null) {
+              this.clock.clearTimeout(this.listenMaxWaitTimerId);
+              this.listenMaxWaitTimerId = null;
+            }
+            if (
+              this.state === 'listening' &&
+              this.listenPhase !== 'heard' &&
+              this.listenPhase !== 'try-again'
+            ) {
               this.armListenEvaluateTimer(run, attempt);
             }
           }
@@ -1112,6 +1182,12 @@ export class PlaybackEngine {
       this.listenQuietTimerId = null;
     }
     const wordsMode = this.settings.howItChecks === 'words';
+    if (wordsMode && this.listenWordsPending) {
+      // The recogniser has not answered yet: never count that time as "no
+      // words" and never replay because of it. Wait up to the generous cap.
+      this.armListenMaxWait(run, attempt);
+      return;
+    }
     const seconds = !wordsMode
       ? this.settings.finishQuiet
       : this.wordsEnough()
@@ -1127,6 +1203,24 @@ export class PlaybackEngine {
         this.replayOrGiveUp();
       }
     }, ms);
+  }
+
+  /**
+   * The generous cap while a recognition result is pending. If it expires, the
+   * app stops waiting but stays in listening: it shows "Say it again, or press
+   * Accept" and never moves on by itself.
+   */
+  private armListenMaxWait(run: number, attempt: number): void {
+    if (this.listenMaxWaitTimerId !== null) return;
+    this.listenMaxWaitTimerId = this.clock.setTimeout(() => {
+      if (run !== this.runId || attempt !== this.listenAttempt) return;
+      this.listenMaxWaitTimerId = null;
+      this.listenWordsPending = false;
+      this.listenChecking = false;
+      this.clearListenTimers();
+      this.listenPhase = 'try-again';
+      this.publish();
+    }, MAX_RECOGNITION_WAIT_MS);
   }
 
   /** True when enough of the line's words were heard, in order (words mode). */
@@ -1148,6 +1242,8 @@ export class PlaybackEngine {
   private markHeard(): void {
     this.clearListenTimers();
     this.stopListenHardware();
+    this.listenWordsPending = false;
+    this.listenChecking = false;
     this.listenPhase = 'heard';
     this.publish();
     const run = this.runId;
@@ -1194,6 +1290,8 @@ export class PlaybackEngine {
   private pauseForLostMicrophone(reason: string): void {
     this.clearListenTimers();
     this.stopListenHardware();
+    this.listenWordsPending = false;
+    this.listenChecking = false;
     this.pausedFrom = 'listening';
     this.errorMessage =
       `${reason} Playback is paused. To continue without the microphone, switch the gap type to ` +
@@ -1220,6 +1318,8 @@ export class PlaybackEngine {
     this.listenMatch = null;
     this.listenLevel = 0;
     this.listenPhase = 'your-turn';
+    this.listenWordsPending = false;
+    this.listenChecking = false;
     this.listenExpected = '';
   }
 
@@ -1235,6 +1335,10 @@ export class PlaybackEngine {
     if (this.listenConfirmTimerId !== null) {
       this.clock.clearTimeout(this.listenConfirmTimerId);
       this.listenConfirmTimerId = null;
+    }
+    if (this.listenMaxWaitTimerId !== null) {
+      this.clock.clearTimeout(this.listenMaxWaitTimerId);
+      this.listenMaxWaitTimerId = null;
     }
   }
 
@@ -1614,10 +1718,12 @@ export class PlaybackEngine {
     if (at === 0) {
       const prevPara = this.previousSpeakableParagraph(pos);
       if (prevPara !== null) {
-        const prevList = this.speakableSentenceIndices(pos.chapter, prevPara.paragraph);
+        const prevList = this.speakableSentenceIndices(prevPara.chapter, prevPara.paragraph);
         if (prevList.length > 0) {
           return this.clampPosition({
             ...pos,
+            chapter: prevPara.chapter,
+            chapterPlay: 1,
             paragraph: prevPara.paragraph,
             paragraphPlay: 1,
             sentence: prevList[prevList.length - 1],

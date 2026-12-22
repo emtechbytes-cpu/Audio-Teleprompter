@@ -3,19 +3,20 @@
  *
  * Extends the Part A microphone listener with a recogniser behind the same
  * Listener interface: while the user repeats a line, this taps the
- * microphone frames, runs an on-device model over the utterance, and reports
- * the words it heard with onWords(). The engine still makes every decision
- * on its injected Clock — this module only recognises.
+ * continuous microphone audio, runs an on-device model over each spoken
+ * burst, and reports every word heard in this listening session with
+ * onWords(). The engine still makes every decision on its injected Clock —
+ * this module only recognises.
  *
  * The model (Whisper, via Transformers.js) runs inside the browser tab:
  * audio never leaves the device and it works offline after a one-time
  * download. Nothing is recorded or stored; the only buffer is the RAM
- * utterance being recognised, drained when the take is done.
+ * utterance being recognised, cleared when the take is done.
  *
  * Everything browser-facing is injected (WhisperDeps) so tests run in plain
  * node with fakes — the same pattern as BrowserListener and BrowserSpeaker.
  */
-import { BrowserListener } from './browserListener';
+import { BrowserListener, PREROLL_SAMPLES } from './browserListener';
 import type { BrowserListenerDeps } from './browserListener';
 import type { ListenerHandlers } from './engine';
 
@@ -56,10 +57,10 @@ function tokenise(text: string): string[] {
 }
 
 /**
- * BrowserListener plus optional on-device transcription. With words mode off
- * it behaves exactly like Part A: no model, no extra work. With words mode
- * on it accumulates each spoken burst and reports the recognised words, so
- * the engine's "Check my words" evaluation has something to match.
+ * BrowserListener plus on-device transcription. With words mode off it
+ * behaves exactly like Part A: no model, no extra work. With words mode on it
+ * keeps every word heard during one listening session, in order, even when
+ * the user pauses mid-line (one burst per pause) or restarts the line.
  */
 export class WhisperListener extends BrowserListener {
   private readonly whisper: WhisperDeps;
@@ -69,8 +70,21 @@ export class WhisperListener extends BrowserListener {
   private modelFailure: string | null = null;
   private activeHandlers: ListenerHandlers | null = null;
   private inBurst = false;
-  private chunks: Float32Array[] = [];
-  private chunkLen = 0;
+
+  // The rolling half second before speech is detected, and the current burst.
+  private preChunks: Float32Array[] = [];
+  private preLen = 0;
+  private burstChunks: Float32Array[] = [];
+  private burstLen = 0;
+
+  // Bursts waiting for recognition, in the order they were spoken.
+  private burstQueue: Float32Array[] = [];
+  private queueRunning = false;
+  private queueToken = 0;
+
+  /** Every word heard in this listening session so far, in order. */
+  private sessionWords: string[] = [];
+
   // One error per listening session: a model load failure is reported once,
   // not again when the burst transcription hits the same failure.
   private sessionReported = false;
@@ -98,40 +112,46 @@ export class WhisperListener extends BrowserListener {
 
   listen(_expectedText: string, handlers: ListenerHandlers): { stop(): void } {
     if (!this.wordsMode) {
-      // Part A behaviour, untouched: the tap and the utterance buffer stay off.
-      this.frameSink = null;
-      this.clearBurst();
+      // Part A behaviour, untouched: the sample tap and buffers stay off.
+      this.sampleSink = null;
+      this.activeHandlers = null;
+      this.resetAudioState();
       return super.listen(_expectedText, handlers);
     }
-    this.chunks = [];
-    this.chunkLen = 0;
-    this.inBurst = false;
+    this.resetAudioState();
     this.sessionReported = false;
     this.activeHandlers = handlers;
-    // The pre-roll joins the first burst so the first word is not clipped.
+
+    // Audio from just before listening started seeds the rolling pre-buffer.
     const pre = this.drainPreRoll();
-    if (pre !== null) this.pushChunk(pre);
-    this.frameSink = (data: Float32Array): void => {
-      if (this.inBurst) this.pushChunk(new Float32Array(data)); // the buffer is reused
+    if (pre !== null) this.rememberPre(pre);
+
+    this.sampleSink = (data: Float32Array): void => {
+      this.onCaptureSamples(data);
     };
     const wrapped: ListenerHandlers = {
       onSpeechStart: () => {
         this.inBurst = true;
+        // Include the half second before speech was detected, so the first
+        // word is not clipped even though detection happens a beat later.
+        const preSpeech = this.snapshotPre();
+        if (preSpeech.length > 0) this.pushBurst(preSpeech);
         handlers.onSpeechStart();
       },
       onSpeechEnd: () => {
         this.inBurst = false;
         handlers.onSpeechEnd();
-        void this.transcribeBurst(handlers);
+        const audio = this.takeBurst();
+        if (audio.length > 0) this.enqueueBurst(audio, handlers);
       },
       onWords: (words: string[]) => handlers.onWords(words),
       onLevel: (level: number) => handlers.onLevel(level),
       onDeviceLost: (reason: string) => {
-        this.clearBurst();
+        this.resetAudioState();
         handlers.onDeviceLost(reason);
       },
       onError: (message: string) => {
-        this.clearBurst();
+        this.resetAudioState();
         handlers.onError(message);
       },
     };
@@ -148,16 +168,17 @@ export class WhisperListener extends BrowserListener {
     return {
       stop: () => {
         this.activeHandlers = null;
-        this.clearBurst();
+        this.sampleSink = null;
+        this.resetAudioState();
         handle.stop();
       },
     };
   }
 
   override close(): void {
-    this.frameSink = null;
-    this.clearBurst();
+    this.sampleSink = null;
     this.activeHandlers = null;
+    this.resetAudioState();
     super.close();
   }
 
@@ -176,50 +197,125 @@ export class WhisperListener extends BrowserListener {
     return this.modelPromise;
   }
 
-  private async transcribeBurst(handlers: ListenerHandlers): Promise<void> {
-    if (this.chunkLen === 0) return;
-    // The latency the brief cares about: end of speech -> words reported.
-    const t0 = nowMs();
-    const audio = this.takeBurst();
-    try {
-      const model = await this.loadModel();
-      if (this.activeHandlers !== handlers) return; // stopped, lost or replaced
-      const audio16k = await this.whisper.resample16k(audio, this.whisper.sampleRate());
-      if (this.activeHandlers !== handlers) return;
-      const out = await model(audio16k);
-      if (this.activeHandlers !== handlers) return;
-      this.whisper.reportLatency?.(Math.round(nowMs() - t0));
-      handlers.onWords(tokenise(out.text));
-    } catch {
-      if (this.activeHandlers === handlers && !this.sessionReported) {
-        this.sessionReported = true;
-        handlers.onError(
-          'The line could not be recognised. Press Accept to continue, or switch to a timed gap.',
-        );
-      }
+  /** Continuous microphone blocks while this listening session is live. */
+  private onCaptureSamples(data: Float32Array): void {
+    if (this.activeHandlers === null) return;
+    this.rememberPre(data);
+    if (this.inBurst) this.pushBurst(data);
+  }
+
+  /** Keep the most recent half second, exactly. */
+  private rememberPre(data: Float32Array): void {
+    if (data.length === 0) return;
+    this.preChunks.push(data);
+    this.preLen += data.length;
+    while (
+      this.preChunks.length > 1 &&
+      this.preLen - this.preChunks[0].length >= PREROLL_SAMPLES
+    ) {
+      const first = this.preChunks.shift();
+      if (first !== undefined) this.preLen -= first.length;
+    }
+    if (this.preLen > PREROLL_SAMPLES) {
+      const excess = this.preLen - PREROLL_SAMPLES;
+      const first = this.preChunks[0];
+      this.preChunks[0] = first.subarray(excess);
+      this.preLen -= excess;
     }
   }
 
-  private pushChunk(chunk: Float32Array): void {
-    this.chunks.push(chunk);
-    this.chunkLen += chunk.length;
-  }
-
-  private takeBurst(): Float32Array {
-    const out = new Float32Array(this.chunkLen);
+  private snapshotPre(): Float32Array {
+    if (this.preLen === 0) return new Float32Array(0);
+    const out = new Float32Array(this.preLen);
     let at = 0;
-    for (const c of this.chunks) {
-      out.set(c, at);
-      at += c.length;
+    for (const chunk of this.preChunks) {
+      out.set(chunk, at);
+      at += chunk.length;
     }
-    this.chunks = [];
-    this.chunkLen = 0;
     return out;
   }
 
-  private clearBurst(): void {
+  private pushBurst(data: Float32Array): void {
+    if (data.length === 0) return;
+    this.burstChunks.push(new Float32Array(data));
+    this.burstLen += data.length;
+  }
+
+  private takeBurst(): Float32Array {
+    if (this.burstLen === 0) return new Float32Array(0);
+    const out = new Float32Array(this.burstLen);
+    let at = 0;
+    for (const chunk of this.burstChunks) {
+      out.set(chunk, at);
+      at += chunk.length;
+    }
+    this.burstChunks = [];
+    this.burstLen = 0;
+    return out;
+  }
+
+  /**
+   * Queue a burst and process bursts one at a time, in speech order, so a
+   * slow first result cannot be overtaken by a second one.
+   */
+  private enqueueBurst(audio: Float32Array, handlers: ListenerHandlers): void {
+    this.burstQueue.push(audio);
+    if (!this.queueRunning) {
+      this.queueRunning = true;
+      void this.processQueue(handlers, this.queueToken);
+    }
+  }
+
+  private async processQueue(handlers: ListenerHandlers, token: number): Promise<void> {
+    try {
+      while (
+        token === this.queueToken &&
+        this.activeHandlers === handlers &&
+        this.burstQueue.length > 0
+      ) {
+        const audio = this.burstQueue.shift();
+        if (audio === undefined) break;
+        handlers.onWordsPending?.(true);
+        const t0 = nowMs();
+        try {
+          const model = await this.loadModel();
+          if (token !== this.queueToken || this.activeHandlers !== handlers) return;
+          const audio16k = await this.whisper.resample16k(audio, this.whisper.sampleRate());
+          if (token !== this.queueToken || this.activeHandlers !== handlers) return;
+          const out = await model(audio16k);
+          if (token !== this.queueToken || this.activeHandlers !== handlers) return;
+          this.whisper.reportLatency?.(Math.round(nowMs() - t0));
+          this.sessionWords.push(...tokenise(out.text));
+          // Report the whole session so far, in order: a pause mid-line or a
+          // restarted line keeps the words heard before it.
+          handlers.onWords([...this.sessionWords]);
+        } catch {
+          if (token !== this.queueToken || this.activeHandlers !== handlers) return;
+          handlers.onWordsPending?.(false);
+          if (!this.sessionReported) {
+            this.sessionReported = true;
+            handlers.onError(
+              'The line could not be recognised. Press Accept to continue, or switch to a timed gap.',
+            );
+          }
+          this.burstQueue = [];
+          return;
+        }
+      }
+    } finally {
+      if (token === this.queueToken) this.queueRunning = false;
+    }
+  }
+
+  private resetAudioState(): void {
     this.inBurst = false;
-    this.chunks = [];
-    this.chunkLen = 0;
+    this.preChunks = [];
+    this.preLen = 0;
+    this.burstChunks = [];
+    this.burstLen = 0;
+    this.burstQueue = [];
+    this.sessionWords = [];
+    this.queueToken += 1;
+    this.queueRunning = false;
   }
 }
