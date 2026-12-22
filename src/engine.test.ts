@@ -1049,6 +1049,28 @@ describe('Follow my voice: the listening state', () => {
     expect(h.engine.getSnapshot().state).toBe('speaking');
   });
 
+  it('words arriving after speech end tighten the wait instead of timing out', () => {
+    // Part C's recogniser answers after the user has stopped talking: the
+    // engine armed noWordsTimeout (2.5 s) at speech end. Matched words must
+    // re-arm the wait to wordsQuiet, so the next line follows about a second
+    // after speech end instead of forcing a replay.
+    const h = setupFollow(FOX_SCRIPT, FOLLOW_WORDS);
+    firstListening(h);
+    const call = h.listener.active!;
+    call.handlers.onSpeechStart();
+    call.handlers.onSpeechEnd(); // the recogniser is still transcribing
+    h.clock.advance(1000); // noWordsTimeout has not fired yet
+    expect(h.engine.getSnapshot().state).toBe('listening');
+    call.handlers.onWords(['the', 'quick', 'brown', 'fox', 'jumps', 'over', 'the', 'lazy', 'dog.']);
+    h.clock.advance(599);
+    expect(h.engine.getSnapshot().state).toBe('listening');
+    h.clock.advance(1);
+    expect(h.engine.getSnapshot().listening?.phase).toBe('heard');
+    h.clock.advance(400);
+    expect(h.engine.getSnapshot().state).toBe('speaking');
+    expect(h.listener.calls.length).toBe(1); // no replay was needed
+  });
+
   it('words: one word misheard still passes at Normal strictness', () => {
     const h = setupFollow(FOX_SCRIPT, FOLLOW_WORDS);
     firstListening(h);

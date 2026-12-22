@@ -109,6 +109,10 @@ export class BrowserListener implements Listener {
   private readonly preRing = new Float32Array(PREROLL_SAMPLES);
   private preCount = 0;
   private prePos = 0;
+  // Part C hook: a recogniser subclass sets this to tap each analyser frame
+  // while a listening session is live. The Float32Array is reused between
+  // calls — copy anything you keep. RAM only, never written anywhere.
+  protected frameSink: ((data: Float32Array) => void) | null = null;
 
   constructor(deps: BrowserListenerDeps) {
     this.deps = deps;
@@ -327,6 +331,9 @@ export class BrowserListener implements Listener {
     }
     this.pushPreRoll(this.buf);
     const s = this.session;
+    if (s !== null && this.frameSink !== null) {
+      this.frameSink(this.buf); // reused buffer: the sink copies what it keeps
+    }
     if (s === null) {
       // Nobody is listening: the noise floor keeps adapting, nothing else.
       this.adaptFloor(level);

@@ -192,7 +192,9 @@ export default function ScriptScreen(props: ScriptScreenProps) {
       | 'countdown'
       | 'speed'
       | 'silenceTimeout'
-      | 'finishQuiet',
+      | 'finishQuiet'
+      | 'wordsQuiet'
+      | 'noWordsTimeout',
     min: number,
     max: number,
     step: number,
@@ -348,6 +350,30 @@ export default function ScriptScreen(props: ScriptScreenProps) {
                 Follow my voice listens through your microphone and waits for you to say the
                 line before moving on. Nothing is recorded and nothing leaves this device.
               </p>
+              <div className="settings-field">
+                <label className="field-label" htmlFor="how-it-checks">
+                  How it checks
+                </label>
+                <select
+                  id="how-it-checks"
+                  value={settings.howItChecks}
+                  onChange={(e) =>
+                    onSettingsChange({
+                      howItChecks: e.target.value as PlaybackSettings['howItChecks'],
+                    })
+                  }
+                >
+                  <option value="finish">Listen until I finish — the sound of my voice is enough</option>
+                  <option value="words">Check my words — on-device speech recognition</option>
+                </select>
+                {settings.howItChecks === 'words' && (
+                  <p className="hint">
+                    The recogniser (Whisper) runs inside this tab. The first use downloads the
+                    model once (about 80 MB for the default size); after that it works offline.
+                    Nothing is recorded and your voice never leaves this device.
+                  </p>
+                )}
+              </div>
               {mic === undefined || mic.status !== 'open' ? (
                 <div className="settings-field">
                   <span className="field-label">Microphone</span>
@@ -430,10 +456,41 @@ export default function ScriptScreen(props: ScriptScreenProps) {
                 {rangeField('silence-timeout', 'Say nothing for', 'silenceTimeout', 1, 60, 1, (v) =>
                   `${v} s → replay the line`,
                 )}
-                {rangeField('finish-quiet', 'After finishing, quiet for', 'finishQuiet', 0.4, 3, 0.1, (v) =>
-                  `${v.toFixed(1)} s → next line`,
+                {settings.howItChecks === 'words' ? (
+                  <>
+                    {rangeField('words-quiet', 'After the last word, quiet for', 'wordsQuiet', 0.3, 3, 0.1, (v) =>
+                      `${v.toFixed(1)} s → next line`,
+                    )}
+                    {rangeField('no-words-timeout', 'No words heard for', 'noWordsTimeout', 0.5, 30, 0.5, (v) =>
+                      `${v} s → try the line again`,
+                    )}
+                  </>
+                ) : (
+                  rangeField('finish-quiet', 'After finishing, quiet for', 'finishQuiet', 0.4, 3, 0.1, (v) =>
+                    `${v.toFixed(1)} s → next line`,
+                  )
                 )}
               </div>
+              {settings.howItChecks === 'words' && (
+                <div className="settings-field">
+                  <label className="field-label" htmlFor="strictness">
+                    Word matching
+                  </label>
+                  <select
+                    id="strictness"
+                    value={settings.strictness}
+                    onChange={(e) =>
+                      onSettingsChange({
+                        strictness: e.target.value as PlaybackSettings['strictness'],
+                      })
+                    }
+                  >
+                    <option value="relaxed">Relaxed — a few wrong words still pass</option>
+                    <option value="normal">Normal — one or two wrong words still pass</option>
+                    <option value="strict">Strict — almost every word must be right</option>
+                  </select>
+                </div>
+              )}
             </div>
           ) : settings.gapType === 'match' ? (
             rangeField('gap-multiplier', 'Gap length', 'gapMultiplier', 0.5, 3, 0.1, (v) =>

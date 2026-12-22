@@ -45,6 +45,11 @@ export interface PrompterScreenProps {
   onAccept?(): void;
   /** Prompt 4: offered when the microphone is lost — switch to a timed gap. */
   onUseTimedGap?(): void;
+  /**
+   * Prompt 4 Part C: milliseconds from the end of speech to recognised
+   * words, for the delay readout while listening. Optional for tests.
+   */
+  latencyMs?: number | null;
 }
 
 type Phase =
@@ -212,6 +217,7 @@ export default function PrompterScreen(props: PrompterScreenProps) {
     onSettingsChange,
     onAccept,
     onUseTimedGap,
+    latencyMs,
   } = props;
 
   const unit = settings.mode === 'shadow' ? 'sentence' : settings.unit;
@@ -357,6 +363,9 @@ export default function PrompterScreen(props: PrompterScreenProps) {
                 style={{ width: `${Math.min(100, Math.round(listening.level * 100))}%` }}
               />
             </div>
+            {latencyMs !== null && latencyMs !== undefined && (
+              <p className="hint">Recognised in {latencyMs} ms</p>
+            )}
             {listening.replays > 0 && listening.phase !== 'heard' && (
               <span className="listening-replays">
                 Replay {listening.replays} of 2 — the app will not skip ahead

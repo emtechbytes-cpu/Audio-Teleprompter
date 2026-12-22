@@ -10,7 +10,9 @@ import { parseScript } from './parser';
 import type { Chapter } from './parser';
 import { DEFAULT_SETTINGS, PlaybackEngine } from './engine';
 import type { Clock, EngineSnapshot, PlaybackSettings } from './engine';
-import { BrowserListener, isBluetoothMic } from './browserListener';
+import { isBluetoothMic } from './browserListener';
+import { WhisperListener } from './whisperListener';
+import type { Transcriber, WhisperDeps, WhisperDevice } from './whisperListener';
 import { createBrowserSpeaker } from './browserSpeaker';
 import type { BrowserSpeaker, BrowserVoiceInfo } from './browserSpeaker';
 import { createTonePlayer } from './tone';
@@ -20,6 +22,73 @@ import { isButtonLike, isTextField, shortcutAction } from './keyboard';
 import ScriptScreen from './ScriptScreen';
 import type { MicSetupState } from './ScriptScreen';
 import PrompterScreen from './PrompterScreen';
+
+// --- Prompt 4 Part C: on-device recogniser loading --------------------------
+// Transformers.js is imported on demand: the app bundle stays small, and the
+// library — then the model, once per size — is only downloaded when the user
+// first turns on "Check my words". The model runs inside this tab; audio
+// never leaves the device and nothing is recorded or stored.
+type TransformersModule = typeof import('@huggingface/transformers');
+let transformersPromise: Promise<TransformersModule> | null = null;
+
+function loadTransformers(): Promise<TransformersModule> {
+  if (transformersPromise === null) {
+    transformersPromise = import('@huggingface/transformers');
+  }
+  return transformersPromise;
+}
+
+/** The slice of the ASR pipeline this app uses: audio in, text out. */
+type AsrCall = (audio: Float32Array, options: Record<string, unknown>) => Promise<unknown>;
+
+/**
+ * Load a Whisper model, preferring the GPU and falling back to the CPU when
+ * WebGPU is unavailable. The model downloads once from the Hugging Face CDN
+ * and is cached by the browser; after that it runs fully offline.
+ */
+async function loadWhisper(modelId: string, device: WhisperDevice): Promise<Transcriber> {
+  const { pipeline } = await loadTransformers();
+  let asr: AsrCall;
+  try {
+    asr = (await pipeline('automatic-speech-recognition', modelId, { device })) as unknown as AsrCall;
+  } catch (e) {
+    if (device === 'wasm') throw e;
+    // WebGPU is unavailable or the model failed there: fall back to the CPU.
+    asr = (await pipeline('automatic-speech-recognition', modelId, {
+      device: 'wasm',
+    })) as unknown as AsrCall;
+  }
+  return async (audio: Float32Array): Promise<{ text: string }> => {
+    const out = await asr(audio, { language: 'en', task: 'transcribe' });
+    const parts = Array.isArray(out) ? out : [out];
+    const text = parts
+      .map((part) => {
+        if (part !== null && typeof part === 'object' && 'text' in part) {
+          const value = (part as { text?: unknown }).text;
+          return typeof value === 'string' ? value : '';
+        }
+        return '';
+      })
+      .join(' ')
+      .trim();
+    return { text };
+  };
+}
+
+/** Resample microphone-rate samples to the 16 kHz Whisper expects. */
+async function resampleTo16k(samples: Float32Array, fromRate: number): Promise<Float32Array> {
+  if (fromRate === 16000) return samples;
+  const length = Math.max(1, Math.ceil((samples.length * 16000) / fromRate));
+  const ctx = new OfflineAudioContext(1, length, 16000);
+  const buffer = ctx.createBuffer(1, samples.length, fromRate);
+  buffer.getChannelData(0).set(samples);
+  const source = ctx.createBufferSource();
+  source.buffer = buffer;
+  source.connect(ctx.destination);
+  source.start();
+  const rendered = await ctx.startRendering();
+  return rendered.getChannelData(0);
+}
 
 /** The example script, also used by the /debug test page. */
 export const EXAMPLE_SCRIPT = `# Intro
@@ -77,7 +146,7 @@ export default function App() {
   const engineRef = useRef<PlaybackEngine | null>(null);
   const unsubscribeRef = useRef<(() => void) | null>(null);
   const toneRef = useRef<TonePlayer | null>(null);
-  const listenerRef = useRef<BrowserListener | null>(null);
+  const listenerRef = useRef<WhisperListener | null>(null);
   const previewRef = useRef<{ cancel(): void } | null>(null);
   const pausedSinceRef = useRef<number | null>(null);
   const lastBeepSecondRef = useRef<number | null>(null);
@@ -138,12 +207,19 @@ export default function App() {
   // Built lazily: constructing it touches nothing; only open() asks the
   // browser for permission, and that happens only when the user turns the
   // mode on (brief: ask for permission only when asked to).
-  const getListener = (): BrowserListener => {
+  // Part C: the last recognition delay (speech end -> words) is kept for the
+  // readout on the prompter screen, and the microphone's sample rate lets
+  // bursts be resampled to the 16 kHz the model expects.
+  const [lastLatency, setLastLatency] = useState<number | null>(null);
+  const micSampleRateRef = useRef(48000);
+
+  const getListener = (): WhisperListener => {
     if (listenerRef.current === null) {
-      listenerRef.current = new BrowserListener({
+      const deps: WhisperDeps = {
         getUserMedia: (constraints) => navigator.mediaDevices.getUserMedia(constraints),
         openAnalyser: (stream) => {
           const ctx = new AudioContext();
+          micSampleRateRef.current = ctx.sampleRate;
           const source = ctx.createMediaStreamSource(stream);
           const analyser = ctx.createAnalyser();
           analyser.fftSize = 2048;
@@ -159,7 +235,17 @@ export default function App() {
         scheduleFrame: (fn) => window.setInterval(fn, 50),
         cancelFrame: (id) => window.clearInterval(id),
         enumerateDevices: () => navigator.mediaDevices.enumerateDevices(),
-      });
+        // Part C: the recogniser side — loaded on demand, see loadWhisper.
+        loadTranscriber: (modelId, device) => loadWhisper(modelId, device),
+        resample16k: (samples, fromRate) => resampleTo16k(samples, fromRate),
+        sampleRate: () => micSampleRateRef.current,
+        reportLatency: (ms) => setLastLatency(ms),
+      };
+      const fresh = new WhisperListener(deps);
+      // Keep the recogniser in step with the setting; updateSettings() keeps
+      // an existing listener in step afterwards.
+      fresh.setWordsMode(settings.howItChecks === 'words');
+      listenerRef.current = fresh;
     }
     return listenerRef.current;
   };
@@ -343,6 +429,11 @@ export default function App() {
     const clamped = clampSettings(patch);
     setSettings((prev) => ({ ...prev, ...clamped }));
     engineRef.current?.setSettings(clamped);
+    if (clamped.howItChecks !== undefined) {
+      // Part C: the recogniser may not exist yet; getListener() picks the
+      // setting up when it is created.
+      listenerRef.current?.setWordsMode(clamped.howItChecks === 'words');
+    }
   };
 
   const previewVoice = (voiceId: string | undefined): void => {
@@ -547,6 +638,7 @@ export default function App() {
         onStop={handleStop}
         onSettingsChange={updateSettings}
         onAccept={() => engineRef.current?.accept()}
+        latencyMs={lastLatency}
         onUseTimedGap={handleUseTimedGap}
       />
     );

@@ -1054,6 +1054,14 @@ export class PlaybackEngine {
               words.join(' '),
               this.settings.strictness,
             );
+            if (this.wordsEnough()) {
+              // Part C: the words just arrived and they match — tighten the
+              // wait from noWordsTimeout to wordsQuiet so the next line
+              // follows soon after the user finishes (the brief's target is
+              // within about a second). The decision is still re-checked when
+              // the timer fires.
+              this.armListenEvaluateTimer(run, attempt);
+            }
           }
         },
         onLevel: (level: number) => {

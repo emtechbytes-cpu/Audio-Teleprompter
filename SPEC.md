@@ -48,7 +48,7 @@ The user is standing away from the device and looking at the lens. Two things fo
 
 "Play each X" is the total number of plays, so 1 means no repeat.
 
-The last six settings apply only when Gap type is Follow my voice. "Check my words" needs a speech recogniser; none is built in yet (section 10).
+The last six settings apply only when Gap type is Follow my voice. "Check my words" uses on-device Whisper (Transformers.js): the recogniser runs inside the browser tab, the first use downloads the model once (about 80 MB for the default size, cached by the browser), and after that it works offline. Nothing is recorded and audio never leaves the device.
 
 Some browser voices are online services that receive the text. Default to an on-device voice. Label the others "Online: sends your text to the voice provider" and use one only if the user picks it.
 
@@ -88,7 +88,7 @@ Follow my voice (Echo only):
 - After a unit is spoken the app enters a listening state instead of the timed gap. It listens through the microphone and moves on only once it has heard the line. With repeats on, every play must be heard.
 - The rule that matters most: the app never moves on by itself until it has heard the line. When unsure, it waits or replays the line. It never skips ahead.
 - "Listen for me to finish": moves on once the user started speaking and then was quiet for "Quiet after finishing" (default 0.8 s). It does not know which words were said.
-- "Check my words" (needs a speech recogniser; not built in yet): moves on once enough of the line's words were heard, in order, and the user was quiet for "Quiet after enough words" (default 0.6 s).
+- "Check my words": on-device Whisper recognises the utterance after the user stops and reports the words it heard; once enough of the line's words were heard, in order, and the user was quiet for "Quiet after enough words" (default 0.6 s), it moves on. Words arriving after speech end re-arm that quiet timer, so the next line follows within about a second of the user finishing. While listening, the screen shows the last recognition delay in milliseconds.
 - Word matching ignores capitals and punctuation, treats "three" and "3" or "it's" and "it is" as equal, and allows near matches, because names and accents are often misheard. A restarted line counts on the second attempt.
 - How strict (Check my words): Relaxed 50%, Normal 70% (default), Strict 90% of the words. At least one of the last two words must also be heard, so a half-finished line doesn't pass. For lines of 1 to 3 words, allow at most one missed word, and always require at least one match.
 - If the user stops for "No words for" (2.5 s) without enough words matching, or says nothing for "Say nothing for" (8 s), replay the line and listen again. After two replays of the same unit, stop replaying, keep listening, and show "Say it again, or press Accept".
@@ -189,4 +189,7 @@ Handle these and test on real devices:
 - Locked-screen playback and earbud buttons are not reliable with browser voices. Do not promise them until real audio files are used.
 - The microphone needs HTTPS on phones, like screen wake lock (localhost is exempt). A phone opening http://<computer's IP> cannot use Follow my voice.
 - A Bluetooth headset microphone usually lowers the sound quality the user hears. Let the user choose the microphone and warn them.
-- No speech recogniser is built in yet: "Check my words" waits for a chosen recogniser behind the Listener interface. Browser speech recognition varies by platform, and some engines send audio online; check current official documentation before relying on one.
+- "Check my words" uses on-device Whisper (Prompt 4 Part C). The first use downloads the model once (about 80 MB for the default size) from the Hugging Face CDN and the browser caches it; after that it works offline. The one-time download needs the network.
+- The model prefers WebGPU and falls back to the CPU when WebGPU is absent. The CPU path downloads an extra runtime binary (about 27 MB) once, also cached.
+- Recognition accuracy with a real accent is untested until the user tries it. The test page at /recognisers.html compares the tiny, base and small models by ear; the app's model size is one constant (WHISPER_MODEL in src/whisperListener.ts).
+- The built-in browser speech recognition API was not used: it varies by platform and some engines send audio online. The Listener interface keeps the recogniser swappable.
