@@ -491,6 +491,12 @@ h2 {
   padding: 0 12px 8px;
 }
 
+/* With the take log on there are two more buttons. Auto-fit keeps one row on
+   landscape phones and wraps to two rows on narrow portrait screens. */
+.prompter-secondary-takes {
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+}
+
 .btn-secondary {
   min-height: 48px;
   font-size: 0.95rem;
@@ -659,6 +665,107 @@ h2 {
   padding: 2px 10px;
   font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
   font-size: 0.9rem;
+}
+
+/* ------------------------------------------------------ take log (Prompt 7) */
+
+.take-log-options {
+  margin: 0 0 0 36px;
+}
+
+.take-log-options .settings-field {
+  max-width: 520px;
+}
+
+.take-mark-badge {
+  display: inline-block;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  text-indent: 0.16em;
+  font-size: clamp(0.9rem, 2.3vh, 1.2rem);
+  border: 2px solid currentColor;
+  border-radius: 999px;
+  padding: 1px 14px;
+}
+
+.take-mark-good {
+  color: var(--accent);
+}
+
+.take-mark-bad {
+  color: var(--stop);
+}
+
+.take-sync-hint {
+  color: var(--muted);
+  font-size: 0.9rem;
+  max-width: 60ch;
+}
+
+/* The sync flash is a single, still white frame at the start of a session;
+   it is not a strobe. CLAP! appears when the beep cannot be routed. */
+.sync-flash {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #ffffff;
+  color: #000000;
+  font-size: clamp(3rem, 14vw, 9rem);
+  font-weight: 900;
+  letter-spacing: 0.12em;
+  pointer-events: none;
+}
+
+/* ---- take log panel (after a session) ---- */
+
+.take-log-dialog {
+  width: min(920px, 100%);
+}
+
+.take-log-scroll {
+  margin-top: 12px;
+  max-height: 55vh;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.take-log-table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 0.9rem;
+}
+
+.take-log-table th,
+.take-log-table td {
+  border-bottom: 1px solid var(--border);
+  padding: 8px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.take-log-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface);
+  color: var(--muted);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.take-log-table td:nth-child(2) {
+  min-width: 220px;
+  overflow-wrap: anywhere;
+}
+
+.take-log-time {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 /* ------------------------------------------------------- reduced motion */

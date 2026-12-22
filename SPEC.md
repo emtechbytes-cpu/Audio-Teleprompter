@@ -50,6 +50,8 @@ The user is standing away from the device and looking at the lens. Two things fo
 
 The last six settings apply only when Gap type is Follow my voice. "Check my words" uses on-device Whisper (Transformers.js): the recogniser runs inside the browser tab, the first use downloads the model once (about 80 MB for the default size, cached by the browser), and after that it works offline. Nothing is recorded and audio never leaves the device.
 
+Optional, not a playback setting: Take log (default Off) and the sync beep speaker (default output). See section 11.
+
 Some browser voices are online services that receive the text. Default to an on-device voice. Label the others "Online: sends your text to the voice provider" and use one only if the user picks it.
 
 ## 5. Splitting into speech items
@@ -111,6 +113,7 @@ Follow my voice (Echo only):
 - Jump: choosing a sentence or chapter moves there.
 - Stop: ends playback and returns to the beginning.
 - Accept (while listening): treat the current unit as heard and continue. A large button, shown only while listening; the Enter key does the same; Page Down means Accept while listening and Next otherwise. All other controls work in the listening state as they do in a gap.
+- Mark good take (G) / Mark bad take (B): mark the current unit in the take log (section 11). The buttons are shown on the prompter only while the take log is on; the last mark wins. With the take log off, G and B do nothing. During the countdown and while idle there is no current unit, so marking does nothing.
 
 Next, Back, Jump and Repeat act immediately and drop any remaining gap or pause.
 
@@ -175,6 +178,7 @@ Example B: the example settings except unit = Sentence and Play each paragraph =
 - Vite, React, TypeScript in strict mode, Vitest. Runs entirely in the browser: no backend, accounts or analytics. Scripts stay on the device unless the user chooses an online voice.
 - The parser and playback engine are plain TypeScript with no React or browser imports.
 - The engine receives a Speaker (makes sound), a Clock (time and timers) and a Listener (the microphone, for Follow my voice), so tests can use fakes and the voice and recogniser can be replaced later.
+- The take log (section 11) is a passive observer of published snapshots. It never calls into the engine, so it cannot change playback. With the log off, no recorder, AudioContext, beep or flash exists. Its recorder is plain TypeScript with an injected clock; the sync beep and CSV download are the only browser parts.
 - Keep dependencies few. Ask before adding a large one.
 
 ## 10. Known platform problems
@@ -193,3 +197,34 @@ Handle these and test on real devices:
 - The model prefers WebGPU and falls back to the CPU when WebGPU is absent. The CPU path downloads an extra runtime binary (about 27 MB) once, also cached.
 - Recognition accuracy with a real accent is untested until the user tries it. The test page at /recognisers.html compares the tiny, base and small models by ear; the app's model size is one constant (WHISPER_MODEL in src/whisperListener.ts).
 - The built-in browser speech recognition API was not used: it varies by platform and some engines send audio online. The Listener interface keeps the recogniser swappable.
+- The take log's sync beep reaches a chosen speaker through HTMLMediaElement.setSinkId, which Chromium supports; other browsers may not switch outputs. When they cannot, the app tells the user to clap at the flash. Routing, the beep's timing against the flash, and the camera actually hearing the beep are untested on real devices. Audio output labels can be blank until the browser has media permission; the app falls back to "Output device N".
+- CSV download uses a Blob and a temporary link. It is unit-tested (CSV text, quoting, filename) but its download was not checked in every browser or video editor. Only CSV is built; before adding another format, ask which video editor is used and check what it can import.
+
+## 11. Take log (optional)
+
+A record of the session for lining the teleprompter up with video in an editor. Off by default. Turning it off changes nothing else: nothing in section 6 or 7 changes, and no recorder, sync beep or flash is created.
+
+Settings:
+- Take log: Off or On, remembered on the device.
+- Sync beep speaker (shown when Take log is On): Default output or one of the browser's audio outputs, remembered on the device. Choosing this device's own speaker lets the camera microphone hear the sync beep while the script still plays through the earbuds.
+
+Session start and sync:
+- With the log on, a short double sync beep plays and the whole screen flashes white once at the start, before the countdown. The log's time zero is that beep/flash moment.
+- The beep plays on the chosen output when the browser can switch outputs. If it cannot, or no speaker has been chosen, or routing fails, the beep plays on the default output and the user is told to clap once at the flash so the camera has a sync point. Starting a new run from finished (Play again, and Repeat, Back, Redo paragraph or Redo chapter from finished) also gets its own beep/flash and starts a fresh log.
+
+Log contents: one row per unit play (the "current unit" of section 7; Shadow mode reads sentence units):
+- Time since the session started. It is the time the unit started being spoken and includes countdowns, gaps, pauses and repeats. A row keeps its original time if Follow my voice later replays the line.
+- The full spoken text of the unit: the phrase for phrase units, the sentence for sentence units, every speakable sentence of the paragraph for paragraph units. Directions are excluded because they are never spoken. The text is the whole unit even if the user skips it part-way.
+- 1-based chapter, paragraph and sentence numbers.
+- Play: the play number of the unit's own repeated container — sentence play for phrase and sentence units, paragraph play for paragraph units. A paragraph or chapter repeat resets the inner play numbers; the origin column marks that round.
+- Origin: first (normal start, Next, or Jump to another unit), repeat setting (every row of a round produced by the "Play each ..." settings), repeat (Repeat key or button), redo paragraph, redo chapter, resume, back, jump, or settings change. A repeat round or a Redo covers every row in its paragraph or chapter until playback leaves it. An explicit control (Repeat, Back, Jump, Resume, a settings change or a new Redo) ends that scope; its own row carries that control as the origin.
+- Outcome, only with Follow my voice: heard (the listening check accepted the line, even if the line had been replayed), replayed (the engine replayed the line and it was not heard or accepted), accepted (Accept pressed by hand), or blank. Timed gaps leave it blank. A manual Accept wins over a later heard confirmation.
+- Mark: good or bad from G/B, or blank. The last mark applied to the current unit wins. The current mark is shown on the prompter.
+
+Marks work while a unit is being spoken or just spoken, including gaps, listening and pauses. During the countdown, while idle, and when the log is off, G/B do nothing.
+
+After a session:
+- When playback finishes or Stop ends the session with the log on, the app shows the log: one row per take with its time, text, place, play, origin, outcome and mark, plus a Download CSV button and a Close button. The panel is modal; playback shortcuts wait until it is closed (Escape closes it on the prompter).
+- The log lives in memory in this tab only. It is not saved across reloads, is not uploaded, and a new session (or loading another script) discards an unfinished one.
+- CSV columns, in order: time_s, text, chapter, paragraph, sentence, play, origin, outcome, mark. Time is seconds to one decimal (0.1 s). Fields containing commas, quotes or line breaks are quoted per RFC 4180, with quotes doubled. The filename is take-log-YYYY-MM-DD.csv.
+- Only CSV is offered for now. Before adding another format, ask which video editor the user uses and check what it can import.

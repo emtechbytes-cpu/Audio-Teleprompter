@@ -217,6 +217,61 @@ describe('PrompterScreen', () => {
     expect(html).toContain('Replay 2 of 2');
   });
 
+  // --- Prompt 7: the optional take log ------------------------------------
+
+  it('shows the mark buttons and the current mark only while the take log is on', () => {
+    const off = renderToStaticMarkup(<PrompterScreen {...baseProps} snapshot={snap()} />);
+    expect(off).not.toContain('Mark good take');
+    expect(off).not.toContain('Mark bad take');
+    expect(off).not.toContain('take-mark-badge');
+
+    const on = renderToStaticMarkup(
+      <PrompterScreen
+        {...baseProps}
+        takeLogEnabled
+        currentMark="good"
+        onMarkGood={noop}
+        onMarkBad={noop}
+        snapshot={snap()}
+      />,
+    );
+    expect(on).toContain('Mark good take');
+    expect(on).toContain('Mark bad take');
+    expect(on).toContain('GOOD TAKE');
+    expect(on).toContain('take-mark-good');
+  });
+
+  it('lists the G/B shortcuts only while the take log is on', () => {
+    const off = renderToStaticMarkup(
+      <PrompterScreen {...baseProps} helpOpen snapshot={snap()} />,
+    );
+    expect(off).not.toContain('Mark the current take good');
+    expect(off).not.toContain('Mark the current take bad');
+
+    const on = renderToStaticMarkup(
+      <PrompterScreen {...baseProps} helpOpen takeLogEnabled snapshot={snap()} />,
+    );
+    expect(on).toContain('Mark the current take good');
+    expect(on).toContain('Mark the current take bad');
+  });
+
+  it('shows the clap hint during the countdown when the beep cannot reach the camera', () => {
+    const html = renderToStaticMarkup(
+      <PrompterScreen
+        {...baseProps}
+        takeLogEnabled
+        clapHint
+        snapshot={snap({
+          state: 'countdown',
+          position: null,
+          remainingMs: 2400,
+          phaseTotalMs: 3000,
+        })}
+      />,
+    );
+    expect(html).toContain('Clap at the flash');
+  });
+
   it('offers the timed-gap switch when the microphone is lost while paused', () => {
     const html = renderToStaticMarkup(
       <PrompterScreen

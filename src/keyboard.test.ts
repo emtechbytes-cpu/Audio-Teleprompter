@@ -29,6 +29,15 @@ describe('shortcutAction', () => {
     expect(shortcutAction('Enter')).toBe('accept');
   });
 
+  // Prompt 7: G and B mark the current take for the take log. A deliberate
+  // addition to the shortcut set; it replaces nothing.
+  it('maps G and B to take marks', () => {
+    expect(shortcutAction('g')).toBe('markGood');
+    expect(shortcutAction('G')).toBe('markGood');
+    expect(shortcutAction('b')).toBe('markBad');
+    expect(shortcutAction('B')).toBe('markBad');
+  });
+
   it('makes Page Down mean Accept while listening', () => {
     expect(shortcutAction('PageDown', true)).toBe('accept');
     expect(shortcutAction('PageDown')).toBe('next'); // unchanged outside listening
@@ -68,7 +77,7 @@ describe('isButtonLike', () => {
 
 describe('SHORTCUTS', () => {
   it('lists every shortcut for the help panel', () => {
-    expect(SHORTCUTS).toHaveLength(11);
+    expect(SHORTCUTS).toHaveLength(13); // Prompt 7 added G and B: a deliberate change
     const keys = SHORTCUTS.map((s) => s.keys);
     expect(keys).toContain('Enter');
     expect(keys).toContain('Space');

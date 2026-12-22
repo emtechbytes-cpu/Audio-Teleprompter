@@ -16,6 +16,7 @@ import type { Chapter } from './parser';
 import { sentenceSpeechItems } from './speechItems';
 import type { EngineSnapshot, PlaybackSettings, Position } from './engine';
 import { SHORTCUTS } from './keyboard';
+import type { TakeMark } from './takeLog';
 
 export interface PrompterScreenProps {
   snapshot: EngineSnapshot;
@@ -50,6 +51,16 @@ export interface PrompterScreenProps {
    * words, for the delay readout while listening. Optional for tests.
    */
   latencyMs?: number | null;
+  /**
+   * Prompt 7: take-log controls. Optional so existing callers and tests keep
+   * compiling and, with the log off, nothing extra is shown.
+   */
+  takeLogEnabled?: boolean;
+  currentMark?: TakeMark;
+  onMarkGood?(): void;
+  onMarkBad?(): void;
+  /** Shown during the countdown when the sync beep could not reach the camera. */
+  clapHint?: boolean;
 }
 
 type Phase =
@@ -218,6 +229,11 @@ export default function PrompterScreen(props: PrompterScreenProps) {
     onAccept,
     onUseTimedGap,
     latencyMs,
+    takeLogEnabled,
+    currentMark,
+    onMarkGood,
+    onMarkBad,
+    clapHint,
   } = props;
 
   const unit = settings.mode === 'shadow' ? 'sentence' : settings.unit;
@@ -320,6 +336,16 @@ export default function PrompterScreen(props: PrompterScreenProps) {
         </span>
         {inCountdown && snapshot.remainingMs !== null && (
           <span className="phase-count">{Math.max(1, Math.ceil(snapshot.remainingMs / 1000))}</span>
+        )}
+        {clapHint === true && snapshot.state === 'countdown' && (
+          <span className="take-sync-hint" role="status">
+            Clap at the flash — the sync beep could not be sent to the device speaker.
+          </span>
+        )}
+        {currentMark !== undefined && currentMark !== '' && (
+          <span className={`take-mark-badge take-mark-${currentMark}`} role="status">
+            {currentMark === 'good' ? 'GOOD TAKE' : 'BAD TAKE'}
+          </span>
         )}
         {gapActive && gapFraction !== null && (
           <>
@@ -432,7 +458,11 @@ export default function PrompterScreen(props: PrompterScreenProps) {
           Next
         </button>
       </div>
-      <div className="prompter-secondary">
+      <div
+        className={`prompter-secondary${
+          takeLogEnabled === true ? ' prompter-secondary-takes' : ''
+        }`}
+      >
         <button
           type="button"
           className="btn btn-secondary"
@@ -449,6 +479,16 @@ export default function PrompterScreen(props: PrompterScreenProps) {
         >
           Redo chapter
         </button>
+        {takeLogEnabled === true && onMarkGood !== undefined && onMarkBad !== undefined && (
+          <>
+            <button type="button" className="btn btn-secondary" onClick={onMarkGood}>
+              Mark good take
+            </button>
+            <button type="button" className="btn btn-secondary" onClick={onMarkBad}>
+              Mark bad take
+            </button>
+          </>
+        )}
       </div>
 
       {chaptersOpen && (
@@ -591,7 +631,9 @@ export default function PrompterScreen(props: PrompterScreenProps) {
             </div>
             <div className="overlay-body">
               <ul className="shortcut-list">
-                {SHORTCUTS.map((shortcut) => (
+                {SHORTCUTS.filter(
+                  (shortcut) => takeLogEnabled === true || shortcut.takeLogOnly !== true,
+                ).map((shortcut) => (
                   <li key={shortcut.keys}>
                     <span>{shortcut.action}</span>
                     <span className="shortcut-key">{shortcut.keys}</span>

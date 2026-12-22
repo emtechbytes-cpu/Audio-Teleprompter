@@ -12,7 +12,9 @@ export type ShortcutAction =
   | 'redoChapter'
   | 'escape'
   | 'help'
-  | 'accept';
+  | 'accept'
+  | 'markGood'
+  | 'markBad';
 
 /**
  * Returns true if the event target is a text input field (input, textarea,
@@ -50,6 +52,14 @@ export function shortcutAction(key: string, listening = false): ShortcutAction |
     case 'c':
     case 'C':
       return 'redoChapter';
+    case 'g':
+    case 'G':
+      // Prompt 7: mark the current take good (take log).
+      return 'markGood';
+    case 'b':
+    case 'B':
+      // Prompt 7: mark the current take bad (take log).
+      return 'markBad';
     case 'Escape':
       return 'escape';
     case 'PageDown':
@@ -83,8 +93,16 @@ export function isButtonLike(target: unknown): boolean {
   return false;
 }
 
+/** A row in the shortcut list shown behind the "?" button. */
+export interface ShortcutInfo {
+  keys: string;
+  action: string;
+  /** Prompt 7: only list this shortcut while the take log is on. */
+  takeLogOnly?: boolean;
+}
+
 /** The shortcut list shown behind the "?" button. */
-export const SHORTCUTS: ReadonlyArray<{ keys: string; action: string }> = [
+export const SHORTCUTS: ReadonlyArray<ShortcutInfo> = [
   { keys: 'Space', action: 'Pause or resume' },
   { keys: 'Left arrow', action: 'Back one piece' },
   { keys: 'Right arrow', action: 'Next piece' },
@@ -96,4 +114,6 @@ export const SHORTCUTS: ReadonlyArray<{ keys: string; action: string }> = [
   { keys: 'Page up', action: 'Repeat the current piece (also sent by presentation clickers)' },
   { keys: 'Escape', action: 'Pause, then leave for the script' },
   { keys: '?', action: 'Show or hide this list' },
+  { keys: 'G', action: 'Mark the current take good (take log)', takeLogOnly: true },
+  { keys: 'B', action: 'Mark the current take bad (take log)', takeLogOnly: true },
 ];

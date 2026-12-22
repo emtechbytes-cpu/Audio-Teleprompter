@@ -14,6 +14,7 @@ import type { PlaybackSettings } from './engine';
 import type { BrowserVoiceInfo } from './browserSpeaker';
 import PresetsRow from './PresetsRow';
 import type { Preset } from './presets';
+import type { AudioOutputDevice } from './syncBeep';
 
 export interface ScriptScreenProps {
   scriptText: string;
@@ -52,6 +53,16 @@ export interface ScriptScreenProps {
   onApplyPreset?(preset: Preset): void;
   onSavePreset?(name: string): string | null;
   onDeletePreset?(id: string): void;
+  /**
+   * Prompt 7: the optional take log. Optional so existing callers and tests
+   * keep compiling; the controls appear only when the handlers are given.
+   */
+  takeLogEnabled?: boolean;
+  onTakeLogChange?(on: boolean): void;
+  beepOutputs?: AudioOutputDevice[];
+  beepDeviceId?: string;
+  onBeepDeviceChange?(deviceId: string): void;
+  beepRoutingAvailable?: boolean;
 }
 
 /** One microphone the browser offered. */
@@ -163,6 +174,12 @@ export default function ScriptScreen(props: ScriptScreenProps) {
     onApplyPreset,
     onSavePreset,
     onDeletePreset,
+    takeLogEnabled,
+    onTakeLogChange,
+    beepOutputs,
+    beepDeviceId,
+    onBeepDeviceChange,
+    beepRoutingAvailable,
   } = props;
 
   const chapters = useMemo(() => parseScript(scriptText), [scriptText]);
@@ -650,6 +667,74 @@ export default function ScriptScreen(props: ScriptScreenProps) {
             </span>
           </label>
         </div>
+
+        {takeLogEnabled !== undefined && onTakeLogChange !== undefined && (
+          <div className="take-log-settings">
+            <div className="keep-awake-row">
+              <input
+                type="checkbox"
+                id="take-log"
+                checked={takeLogEnabled}
+                onChange={(e) => onTakeLogChange(e.target.checked)}
+              />
+              <label htmlFor="take-log">
+                <strong>Take log</strong>
+                <span className="hint">
+                  {' '}
+                  — records every take with its time, text, play number and why it repeated, so you
+                  can line the log up with your video in an editor. Off by default. When on, the
+                  session starts with a sync beep and a white flash, and the log can be downloaded
+                  as CSV at the end.
+                </span>
+              </label>
+            </div>
+            {takeLogEnabled && (
+              <div className="take-log-options">
+                {beepRoutingAvailable === false ? (
+                  <p className="hint problem" role="status">
+                    This browser cannot send the sync beep to this device's own speaker. The beep
+                    will play on the default output; at the white flash, <strong>clap once</strong>{' '}
+                    so your camera records the sync point.
+                  </p>
+                ) : (
+                  <div className="settings-field">
+                    <label className="field-label" htmlFor="beep-output">
+                      Sync beep speaker
+                    </label>
+                    <select
+                      id="beep-output"
+                      value={beepDeviceId ?? ''}
+                      onChange={(e) => onBeepDeviceChange?.(e.target.value)}
+                    >
+                      <option value="">Default output (usually your earbuds)</option>
+                      {beepDeviceId !== undefined &&
+                        beepDeviceId !== '' &&
+                        !(beepOutputs ?? []).some((d) => d.deviceId === beepDeviceId) && (
+                          <option value={beepDeviceId}>Chosen speaker (not listed now)</option>
+                        )}
+                      {(beepOutputs ?? [])
+                        .filter((d) => d.deviceId !== 'default')
+                        .map((d, i) => (
+                          <option key={d.deviceId} value={d.deviceId}>
+                            {d.label || `Output device ${i + 1}`}
+                          </option>
+                        ))}
+                    </select>
+                    <p className="hint">
+                      Choose this device's own speaker so the camera can hear the sync beep. Your
+                      script still plays through your earbuds. On the default output (or if routing
+                      fails), clap once at the white flash instead.
+                    </p>
+                  </div>
+                )}
+                <p className="hint">
+                  The log stays in this tab. After the session, the app shows it and offers a CSV
+                  download. Nothing is uploaded.
+                </p>
+              </div>
+            )}
+          </div>
+        )}
 
         {wakeLockUnsupported === true && (
           <p className="hint" role="status">

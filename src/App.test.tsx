@@ -54,4 +54,17 @@ describe('App (script screen)', () => {
   it('says what to do when the browser cannot speak', () => {
     expect(html).toContain('This browser cannot speak.');
   });
+
+  // Prompt 7: the take log exists as an opt-in setting, off by default, and
+  // its beep/log UI is not shown until it is turned on.
+  it('offers the take log off by default, with no sync beep or log UI yet', () => {
+    expect(html).toContain('Take log');
+    expect(html).toContain('Off by default');
+    expect(html).not.toContain('Sync beep speaker');
+    expect(html).not.toContain('sync-flash');
+    expect(html).not.toContain('Download CSV');
+    // The checkbox is present and unchecked (no `checked` attribute).
+    expect(html).toMatch(/<input[^>]*id="take-log"[^>]*>/);
+    expect(html).not.toMatch(/<input[^>]*id="take-log"[^>]*checked/);
+  });
 });

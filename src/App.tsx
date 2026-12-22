@@ -33,6 +33,21 @@ import type { WakeLockApiLike } from './wakeLock';
 import { shouldPauseOnHide } from './backgroundPause';
 import { applyWaitingUpdate, registerPwa, shouldOfferUpdate } from './pwa';
 import type { PwaRegistrationLike, PwaWorkerLike } from './pwa';
+// Prompt 7: the optional take log. Off by default; nothing below runs while
+// it is off, so existing behaviour is unchanged.
+import { TakeLogPanel } from './TakeLogPanel';
+import { createSyncBeep } from './syncBeep';
+import type { AudioOutputDevice, SyncBeep } from './syncBeep';
+import {
+  TakeRecorder,
+  effectiveUnitOf,
+  readBeepDeviceId,
+  readTakeLogEnabled,
+  unitTextAt,
+  writeBeepDeviceId,
+  writeTakeLogEnabled,
+} from './takeLog';
+import type { TakeEntry, TakeMark, TakeOrigin, TinyStore } from './takeLog';
 
 // --- Prompt 4 Part C: on-device recogniser loading --------------------------
 // Transformers.js is imported on demand: the app bundle stays small, and the
@@ -175,6 +190,40 @@ function asRegistrationLike(
   };
 }
 
+/**
+ * Prompt 7: localStorage behind the take-log store shape. Every method is
+ * guarded so a missing window (node tests) or blocked storage simply reads
+ * as "off" and never throws at render time.
+ */
+function browserTinyStore(): TinyStore {
+  return {
+    getItem: (key: string): string | null => {
+      try {
+        if (typeof window === 'undefined') return null;
+        return window.localStorage.getItem(key);
+      } catch {
+        return null;
+      }
+    },
+    setItem: (key: string, value: string): void => {
+      try {
+        if (typeof window === 'undefined') return;
+        window.localStorage.setItem(key, value);
+      } catch {
+        // Storage full or blocked: the preference just will not persist.
+      }
+    },
+    removeItem: (key: string): void => {
+      try {
+        if (typeof window === 'undefined') return;
+        window.localStorage.removeItem(key);
+      } catch {
+        // As above.
+      }
+    },
+  };
+}
+
 export default function App() {
   const [screen, setScreen] = useState<ScreenName>('script');
   // Prompt 5: the script library. Created once per mount. createBrowserKeyValueStore
@@ -228,6 +277,22 @@ export default function App() {
   const [updateDismissed, setUpdateDismissed] = useState(false);
   const [wakeLockUnsupported, setWakeLockUnsupported] = useState(false);
 
+  // Prompt 7: take log. Off by default; a missing storage key means off, so
+  // an existing install behaves exactly as before until it is turned on.
+  const [takeLogEnabled, setTakeLogEnabled] = useState(() =>
+    readTakeLogEnabled(browserTinyStore()),
+  );
+  const [beepDeviceId, setBeepDeviceId] = useState(() =>
+    readBeepDeviceId(browserTinyStore()),
+  );
+  const [beepOutputs, setBeepOutputs] = useState<AudioOutputDevice[]>([]);
+  const [beepRoutingAvailable, setBeepRoutingAvailable] = useState(true);
+  const [flashing, setFlashing] = useState(false);
+  const [flashClap, setFlashClap] = useState(false);
+  const [clapHint, setClapHint] = useState(false);
+  const [logEntries, setLogEntries] = useState<TakeEntry[] | null>(null);
+  const [currentTakeMark, setCurrentTakeMark] = useState<TakeMark>('');
+
   const speakerRef = useRef<BrowserSpeaker | null>(null);
   const engineRef = useRef<PlaybackEngine | null>(null);
   const unsubscribeRef = useRef<(() => void) | null>(null);
@@ -239,6 +304,11 @@ export default function App() {
   const lastStateRef = useRef<EngineSnapshot['state'] | null>(null);
   const wakeLockRef = useRef<ScreenWakeLock | null>(null);
   const lastSavedPositionRef = useRef<StoredPosition | null>(null);
+  // Prompt 7: take recorder and sync beep. Both stay null while the log is
+  // off, so every consumer is a no-op and behaviour is unchanged.
+  const recorderRef = useRef<TakeRecorder | null>(null);
+  const beepRef = useRef<SyncBeep | null>(null);
+  const flashTimerRef = useRef<number | null>(null);
 
   const speechSupported =
     typeof window !== 'undefined' && typeof window.speechSynthesis !== 'undefined';
@@ -450,6 +520,207 @@ export default function App() {
     engineRef.current?.resume();
   };
 
+  // --- Prompt 7: take log + sync beep ---------------------------------------
+
+  /** The beep instance is created on demand; with the log off it never is. */
+  const ensureBeep = (): SyncBeep => {
+    let beep = beepRef.current;
+    if (beep === null) {
+      beep = createSyncBeep();
+      beepRef.current = beep;
+    }
+    return beep;
+  };
+
+  const stopFlash = (): void => {
+    if (flashTimerRef.current !== null) {
+      window.clearTimeout(flashTimerRef.current);
+      flashTimerRef.current = null;
+    }
+    setFlashing(false);
+    setFlashClap(false);
+  };
+
+  /**
+   * Starts the sync beep and full-screen flash. The beep prefers the chosen
+   * output device so a camera can hear it; when the browser cannot switch
+   * outputs (or no speaker has been picked, or routing fails) the beep plays
+   * on the default output and the user is told to clap at the flash instead.
+   */
+  const startSyncBeep = (): void => {
+    const beep = ensureBeep();
+    // Must happen inside the user gesture that started the session.
+    beep.resume();
+    const canRoute = beep.canSwitchOutput();
+    const want = beepDeviceId;
+    const routed = canRoute && want !== '';
+    setFlashClap(!routed);
+    setFlashing(true);
+    if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
+    flashTimerRef.current = window.setTimeout(() => {
+      flashTimerRef.current = null;
+      setFlashing(false);
+      setFlashClap(false);
+    }, 420);
+
+    if (routed) {
+      void beep.playOn(want).then(
+        (ok) => {
+          if (ok) {
+            setClapHint(false);
+          } else {
+            beep.play();
+            setClapHint(true);
+          }
+        },
+        () => {
+          beep.play();
+          setClapHint(true);
+        },
+      );
+    } else {
+      beep.play();
+      setClapHint(!canRoute || want === '');
+    }
+  };
+
+  /**
+   * Starts a fresh take-log session and its sync beep/flash. Creating the
+   * recorder here (rather than while the log is off) is what keeps the off
+   * path free of any audio or state changes.
+   */
+  const startTakeLogSession = (): void => {
+    if (!takeLogEnabled) return;
+    let recorder = recorderRef.current;
+    if (recorder === null) {
+      recorder = new TakeRecorder(() => Date.now(), {
+        onSessionStart: () => {
+          setLogEntries(null);
+          setCurrentTakeMark('');
+        },
+        onSessionEnd: (entries) => {
+          setLogEntries(entries);
+          setCurrentTakeMark('');
+        },
+      });
+      recorderRef.current = recorder;
+    }
+    if (recorder.isActive()) return;
+    recorder.startSession();
+    startSyncBeep();
+  };
+
+  /** Throw away an unfinished log (script replaced or session started over). */
+  const discardTakeLog = (): void => {
+    if (!takeLogEnabled) return;
+    recorderRef.current?.cancel();
+    recorderRef.current = null;
+    setCurrentTakeMark('');
+    setLogEntries(null);
+    setClapHint(false);
+    stopFlash();
+  };
+
+  /**
+   * Tags the recorder with the user action that is about to happen, so the
+   * row the engine opens gets the right origin. The state checks mirror the
+   * engine's own guards, so a note never goes stale beyond one no-op. With
+   * the log off this is a no-op.
+   */
+  const noteAction = (origin: TakeOrigin): void => {
+    if (!takeLogEnabled) return;
+    const engine = engineRef.current;
+    if (engine === null) return;
+    const state = engine.getSnapshot().state;
+    if (state === 'idle' || state === 'countdown') return;
+    if (
+      state === 'finished' &&
+      (origin === 'repeat' ||
+        origin === 'back' ||
+        origin === 'redoParagraph' ||
+        origin === 'redoChapter')
+    ) {
+      // Repeat, Back and Redo act from the last unit when finished: that is
+      // a fresh run, so give it its own sync beep and log session.
+      startTakeLogSession();
+    }
+    const recorder = recorderRef.current;
+    if (recorder === null) return;
+    // These controls only move the position while paused or in error, so
+    // there is no new spoken unit to tag; Resume will note itself instead.
+    if (origin === 'back' && (state === 'paused' || state === 'error')) return;
+    if (
+      origin === 'jump' &&
+      (state === 'paused' || state === 'error' || state === 'finished')
+    ) {
+      return;
+    }
+    recorder.note(origin);
+  };
+
+  /**
+   * Resume replays the current unit. If the log was turned on while the
+   * session was paused there is no recorder yet, so start one here.
+   */
+  const prepareLogForResume = (): void => {
+    if (!takeLogEnabled) return;
+    const engine = engineRef.current;
+    if (engine === null) return;
+    const snap = engine.getSnapshot();
+    if (snap.state !== 'paused' && snap.state !== 'error') return;
+    const recorder = recorderRef.current;
+    if (recorder === null || !recorder.isActive()) {
+      startTakeLogSession();
+      recorderRef.current?.note('resume');
+      return;
+    }
+    // Paused during a countdown (the text is cleared then): resuming the
+    // countdown does not re-speak the unit, so keep any pending Redo note.
+    if (snap.currentText === '') return;
+    if (recorder.hasCurrentEntry()) recorder.note('resume');
+  };
+
+  /** Accept only counts when the engine will actually act on it: listening,
+   * and not already inside its heard-confirm window. */
+  const noteAcceptedIfActing = (): void => {
+    if (!takeLogEnabled) return;
+    const engine = engineRef.current;
+    if (engine === null) return;
+    const snap = engine.getSnapshot();
+    if (snap.state !== 'listening') return;
+    const info = snap.listening ?? null;
+    if (info !== null && info.phase === 'heard') return;
+    recorderRef.current?.noteAccepted();
+  };
+
+  /** G/B: mark the unit being spoken (or just spoken) good or bad. */
+  const markTake = (mark: Exclude<TakeMark, ''>): void => {
+    if (!takeLogEnabled) return;
+    const engine = engineRef.current;
+    if (engine === null) return;
+    const state = engine.getSnapshot().state;
+    if (state === 'countdown' || state === 'idle') return;
+    if (recorderRef.current?.mark(mark) === true) setCurrentTakeMark(mark);
+  };
+
+  /** Prompt 7: the take-log toggle. Turning it on also refreshes the list
+   * of output devices the beep can be routed to (the effect below). */
+  const handleTakeLogChange = (on: boolean): void => {
+    setTakeLogEnabled(on);
+    writeTakeLogEnabled(browserTinyStore(), on);
+    if (on) return;
+    discardTakeLog();
+    setBeepOutputs([]);
+    setBeepRoutingAvailable(true);
+    beepRef.current?.dispose();
+    beepRef.current = null;
+  };
+
+  const handleBeepDeviceChange = (deviceId: string): void => {
+    setBeepDeviceId(deviceId);
+    writeBeepDeviceId(browserTinyStore(), deviceId);
+  };
+
   const handleStart = (resumePosition?: StoredPosition | null): void => {
     setStartError(null);
     setVoicePreviewError(null);
@@ -474,6 +745,9 @@ export default function App() {
       return;
     }
     disposeSession();
+    // Prompt 7: discard any unfinished log from a previous run silently, so
+    // starting over does not pop the old log over the new session.
+    discardTakeLog();
     // Prompt 4: the listener is passed whether or not the microphone is
     // open; an unopened one reports an error and the engine pauses and
     // offers a timed gap (it never switches silently).
@@ -483,6 +757,10 @@ export default function App() {
     setChapters(parsed);
     setSnapshot(engine.getSnapshot());
     setHasSession(true);
+    // Prompt 7: start recording when the take log is on. The recorder is a
+    // passive snapshot observer — the engine itself is untouched — and the
+    // sync beep + flash mark the start so the log lines up with video.
+    if (takeLogEnabled) startTakeLogSession();
     // Audio is only allowed after a user gesture; Start is one.
     ensureTone().resume();
     // Prompt 5: "Continue" jumps to the saved position first. From idle a
@@ -508,6 +786,7 @@ export default function App() {
     const engine = engineRef.current;
     if (engine === null) return;
     ensureTone().resume();
+    prepareLogForResume();
     engine.resume();
     setScreen('prompter');
   };
@@ -517,6 +796,14 @@ export default function App() {
     previewRef.current = null;
     // Prompt 5: write the final position and any edits before leaving.
     store.flush();
+    // Prompt 7: a session ended by Stop still shows its log. With the log
+    // off there is nothing to finish or flash to clear.
+    if (takeLogEnabled) {
+      recorderRef.current?.finish();
+      recorderRef.current = null;
+      setClapHint(false);
+      stopFlash();
+    }
     engineRef.current?.stop();
     disposeSession();
     // Prompt 4: an explicit Stop closes the microphone too — nothing keeps
@@ -531,8 +818,29 @@ export default function App() {
 
   const updateSettings = (patch: Partial<PlaybackSettings>): void => {
     const clamped = clampSettings(patch);
+    const engine = engineRef.current;
+    // Prompt 7: a mode/unit/longest-phrase change restarts the current unit
+    // while playback is active; record the reason before the engine does it.
+    if (engine !== null && takeLogEnabled) {
+      const current = engine.getSettings();
+      const restarts =
+        (clamped.mode !== undefined && clamped.mode !== current.mode) ||
+        (clamped.unit !== undefined && clamped.unit !== current.unit) ||
+        (clamped.longestPhrase !== undefined &&
+          clamped.longestPhrase !== current.longestPhrase);
+      const state = engine.getSnapshot().state;
+      if (
+        restarts &&
+        (state === 'speaking' ||
+          state === 'gap' ||
+          state === 'listening' ||
+          state === 'boundaryPause')
+      ) {
+        recorderRef.current?.note('settings');
+      }
+    }
     setSettings((prev) => ({ ...prev, ...clamped }));
-    engineRef.current?.setSettings(clamped);
+    engine?.setSettings(clamped);
     // Prompt 5: each script remembers its own settings.
     if (activeScriptId !== null) {
       store.updateScript(activeScriptId, { settings: { ...settings, ...clamped } });
@@ -555,6 +863,7 @@ export default function App() {
     previewRef.current?.cancel();
     previewRef.current = null;
     disposeSession();
+    discardTakeLog();
     setActiveScriptId(script.id);
     setScriptText(script.text);
     setChapters(parseScript(script.text));
@@ -660,6 +969,45 @@ export default function App() {
     );
   };
 
+  // --- Prompt 7: control handlers (used by both keys and buttons) ----------
+
+  const handleBack = (): void => {
+    noteAction('back');
+    engineRef.current?.back();
+  };
+
+  const handleRepeat = (): void => {
+    noteAction('repeat');
+    engineRef.current?.repeat();
+  };
+
+  const handleRedoParagraph = (): void => {
+    noteAction('redoParagraph');
+    engineRef.current?.redoParagraph();
+  };
+
+  const handleRedoChapter = (): void => {
+    noteAction('redoChapter');
+    engineRef.current?.redoChapter();
+  };
+
+  const handleJumpSentence = (chapter: number, paragraph: number, sentence: number): void => {
+    noteAction('jump');
+    engineRef.current?.jumpToSentence(chapter, paragraph, sentence);
+    setChaptersOpen(false);
+  };
+
+  const handleJumpChapter = (chapter: number): void => {
+    noteAction('jump');
+    engineRef.current?.jumpToChapter(chapter);
+    setChaptersOpen(false);
+  };
+
+  const handleAccept = (): void => {
+    noteAcceptedIfActing();
+    engineRef.current?.accept();
+  };
+
   const togglePause = (): void => {
     const engine = engineRef.current;
     if (engine === null) return;
@@ -672,10 +1020,14 @@ export default function App() {
     ) {
       engine.pause();
     } else if (state === 'paused') {
+      prepareLogForResume();
       engine.resume();
     } else if (state === 'finished') {
+      // Play again is a fresh run: log it from its own sync beep.
+      if (takeLogEnabled) startTakeLogSession();
       engine.play();
     } else if (state === 'error') {
+      prepareLogForResume();
       engine.resume();
     }
   };
@@ -686,10 +1038,22 @@ export default function App() {
     if (screen !== 'prompter') return;
     const onKeyDown = (event: KeyboardEvent): void => {
       if (isTextField(event.target)) return;
+      // Prompt 7: the take-log panel is modal; playback shortcuts wait until
+      // it is closed (Escape closes it).
+      if (logEntries !== null) {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          setLogEntries(null);
+        }
+        return;
+      }
       // Prompt 4: while the engine is listening, Page Down means Accept.
       const listeningNow = engineRef.current?.getSnapshot().state === 'listening';
       const action = shortcutAction(event.key, listeningNow === true);
       if (action === null) return;
+      // Prompt 7: G/B only exist while the take log is on; with it off they
+      // behave exactly as before (no shortcut at all).
+      if ((action === 'markGood' || action === 'markBad') && !takeLogEnabled) return;
       // A focused button activates with Space or Enter on its own; firing
       // the shortcut too would press it twice.
       if ((event.key === ' ' || event.key === 'Enter') && isButtonLike(event.target)) return;
@@ -699,22 +1063,28 @@ export default function App() {
           togglePause();
           break;
         case 'back':
-          engineRef.current?.back();
+          handleBack();
           break;
         case 'next':
           engineRef.current?.next();
           break;
         case 'accept':
-          engineRef.current?.accept();
+          handleAccept();
           break;
         case 'repeat':
-          engineRef.current?.repeat();
+          handleRepeat();
           break;
         case 'redoParagraph':
-          engineRef.current?.redoParagraph();
+          handleRedoParagraph();
           break;
         case 'redoChapter':
-          engineRef.current?.redoChapter();
+          handleRedoChapter();
+          break;
+        case 'markGood':
+          markTake('good');
+          break;
+        case 'markBad':
+          markTake('bad');
           break;
         case 'help':
           setHelpOpen((v) => !v);
@@ -752,7 +1122,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [screen, helpOpen, chaptersOpen, adjustOpen]);
+  }, [screen, helpOpen, chaptersOpen, adjustOpen, takeLogEnabled, logEntries]);
 
   // --- countdown / gap bar / earbud tone ------------------------------------
   // getSnapshot() recomputes remaining time from the phase deadline, so a
@@ -768,6 +1138,54 @@ export default function App() {
     }, fast ? 100 : 1000);
     return () => window.clearInterval(id);
   }, [hasSession, screen]);
+
+  // Prompt 7: feed every published snapshot to the take recorder. The
+  // recorder ignores snapshots that do not change the row; with the log off
+  // recorderRef is null and this does nothing.
+  useEffect(() => {
+    const recorder = recorderRef.current;
+    if (recorder === null || snapshot === null) return;
+    const unit = effectiveUnitOf(settings);
+    recorder.observe(snapshot, unit, (position) =>
+      unitTextAt(chapters, settings, position, unit),
+    );
+    setCurrentTakeMark(recorder.getCurrentMark());
+  }, [snapshot, settings, chapters]);
+
+  // Prompt 7: when the take log is on, find the audio outputs the sync beep
+  // can be routed to. With it off this effect does nothing.
+  useEffect(() => {
+    if (!takeLogEnabled) return;
+    const beep = ensureBeep();
+    setBeepRoutingAvailable(beep.canSwitchOutput());
+    let cancelled = false;
+    void beep.listOutputs().then(
+      (outs) => {
+        if (!cancelled) setBeepOutputs(outs);
+      },
+      () => {
+        if (!cancelled) setBeepOutputs([]);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [takeLogEnabled]);
+
+  // Prompt 7: release the beep's audio context and any open recorder when
+  // the app unmounts. With the log off both refs are null.
+  useEffect(() => {
+    return () => {
+      if (flashTimerRef.current !== null) {
+        window.clearTimeout(flashTimerRef.current);
+        flashTimerRef.current = null;
+      }
+      recorderRef.current?.cancel();
+      recorderRef.current = null;
+      beepRef.current?.dispose();
+      beepRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     const tone = toneRef.current;
@@ -938,6 +1356,22 @@ export default function App() {
 
   const showUpdateBanner = shouldOfferUpdate(updateRegistration !== null, hasSession);
 
+  // Prompt 7: the sync flash and the post-session log panel sit above either
+  // screen. Both are absent (null) while the take log is off.
+  const flashOverlay = flashing ? (
+    <div
+      className={`sync-flash${flashClap ? ' sync-flash-clap' : ''}`}
+      role="status"
+      aria-live="assertive"
+    >
+      {flashClap && <span>CLAP!</span>}
+    </div>
+  ) : null;
+  const takeLogPanel =
+    logEntries === null ? null : (
+      <TakeLogPanel entries={logEntries} onClose={() => setLogEntries(null)} />
+    );
+
   if (screen === 'help') {
     return <HelpScreen onBack={() => setScreen('script')} />;
   }
@@ -955,26 +1389,27 @@ export default function App() {
           onToggleHelp={() => setHelpOpen((v) => !v)}
           onToggleChapters={() => setChaptersOpen((v) => !v)}
           onToggleAdjust={() => setAdjustOpen((v) => !v)}
-          onBack={() => engineRef.current?.back()}
+          onBack={handleBack}
           onTogglePause={togglePause}
-          onRepeat={() => engineRef.current?.repeat()}
+          onRepeat={handleRepeat}
           onNext={() => engineRef.current?.next()}
-          onRedoParagraph={() => engineRef.current?.redoParagraph()}
-          onRedoChapter={() => engineRef.current?.redoChapter()}
-          onJumpSentence={(chapter, paragraph, sentence) => {
-            engineRef.current?.jumpToSentence(chapter, paragraph, sentence);
-            setChaptersOpen(false);
-          }}
-          onJumpChapter={(chapter) => {
-            engineRef.current?.jumpToChapter(chapter);
-            setChaptersOpen(false);
-          }}
+          onRedoParagraph={handleRedoParagraph}
+          onRedoChapter={handleRedoChapter}
+          onJumpSentence={handleJumpSentence}
+          onJumpChapter={handleJumpChapter}
           onStop={handleStop}
           onSettingsChange={updateSettings}
-          onAccept={() => engineRef.current?.accept()}
+          onAccept={handleAccept}
           latencyMs={lastLatency}
           onUseTimedGap={handleUseTimedGap}
+          takeLogEnabled={takeLogEnabled}
+          currentMark={currentTakeMark}
+          onMarkGood={() => markTake('good')}
+          onMarkBad={() => markTake('bad')}
+          clapHint={takeLogEnabled && clapHint}
         />
+        {flashOverlay}
+        {takeLogPanel}
         {showUpdateBanner && !updateDismissed && (
           <div className="update-banner" role="status">
             <span>A new version is ready.</span>
@@ -1022,6 +1457,12 @@ export default function App() {
         onApplyPreset={handleApplyPreset}
         onSavePreset={handleSavePreset}
         onDeletePreset={handleDeletePreset}
+        takeLogEnabled={takeLogEnabled}
+        onTakeLogChange={handleTakeLogChange}
+        beepOutputs={beepOutputs}
+        beepDeviceId={beepDeviceId}
+        onBeepDeviceChange={handleBeepDeviceChange}
+        beepRoutingAvailable={beepRoutingAvailable}
       />
       {libraryOpen && (
         <LibraryPanel
@@ -1052,6 +1493,8 @@ export default function App() {
           </button>
         </div>
       )}
+      {flashOverlay}
+      {takeLogPanel}
     </>
   );
 }
