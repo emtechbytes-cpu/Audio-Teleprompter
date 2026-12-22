@@ -1,0 +1,421 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Speech recogniser test — Audio Teleprompter</title>
+<style>
+  :root {
+    --bg: #101214; --panel: #181b1e; --border: #2c3238;
+    --text: #e8eaed; --muted: #9aa4ad; --accent: #4da3ff;
+    --good: #58c878; --warn: #e0b34c; --bad: #e06c60;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.5 system-ui, "Segoe UI", sans-serif;
+  }
+  main { max-width: 880px; margin: 0 auto; padding: 24px 16px 64px; }
+  h1 { font-size: 1.3rem; margin: 0 0 4px; }
+  h2 { font-size: 1.05rem; margin: 28px 0 8px; }
+  .muted { color: var(--muted); }
+  .privacy {
+    border: 1px solid var(--border); border-left: 4px solid var(--accent);
+    background: var(--panel); padding: 12px 14px; border-radius: 6px;
+    margin: 16px 0; font-size: 0.95rem;
+  }
+  .privacy b { color: var(--text); }
+  .controls {
+    display: flex; flex-wrap: wrap; gap: 12px; align-items: end;
+    border: 1px solid var(--border); background: var(--panel);
+    padding: 14px; border-radius: 6px; margin: 16px 0;
+  }
+  label { display: block; font-size: 0.85rem; color: var(--muted); margin-bottom: 4px; }
+  select, button {
+    font: inherit; color: var(--text); background: #22262a;
+    border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px;
+    min-height: 44px;
+  }
+  select { min-width: 200px; }
+  button { cursor: pointer; }
+  button:disabled { opacity: 0.45; cursor: default; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #06121f; font-weight: 600; }
+  .line {
+    border: 1px solid var(--border); background: var(--panel);
+    border-radius: 6px; padding: 12px 14px; margin: 10px 0;
+  }
+  .line .expected { font-size: 1.05rem; margin-bottom: 8px; }
+  .line .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .result { font-size: 0.95rem; margin-top: 6px; min-height: 1.4em; }
+  .result .heared { color: var(--text); }
+  .result .meta { color: var(--muted); font-size: 0.85rem; }
+  .status { font-size: 0.85rem; margin-top: 4px; min-height: 1.2em; }
+  .status.err { color: var(--bad); }
+  .status.ok { color: var(--good); }
+  .badge {
+    display: inline-block; font-size: 0.75rem; border: 1px solid var(--border);
+    border-radius: 4px; padding: 1px 6px; color: var(--muted); margin-left: 6px;
+  }
+  .badge.local { border-color: var(--good); color: var(--good); }
+  .badge.online { border-color: var(--warn); color: var(--warn); }
+  #modelStatus { margin: 8px 0; }
+  .note { font-size: 0.85rem; color: var(--muted); margin-top: 4px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Speech recogniser test</h1>
+  <p class="muted">Audio Teleprompter, Part B. Read each line aloud once and compare what each
+  free recogniser heard, and how long it took after you stopped speaking.</p>
+
+  <div class="privacy">
+    <b>Where your voice goes.</b>
+    <span class="badge local">ON-DEVICE</span> the on-device model (Whisper, via Transformers.js)
+    runs entirely in this browser tab — audio never leaves your computer, and it works offline
+    after the one-time model download.
+    <span class="badge online">MAY BE ONLINE</span> the browser's built-in recognition
+    (Web Speech API) is server-based by default in Chrome and Edge — your audio is sent to the
+    browser vendor to be recognised, and it will not work offline. Your choice of microphone
+    below does <b>not</b> apply to it: the built-in recognition always uses the system default
+    microphone and cannot be pointed at another device.
+  </div>
+
+  <div class="controls">
+    <div>
+      <label for="mic">Microphone (on-device model only)</label>
+      <select id="mic"></select>
+    </div>
+    <div>
+      <label for="lang">Language (built-in recognition only)</label>
+      <select id="lang">
+        <option value="en-GB" selected>English (UK)</option>
+        <option value="en-US">English (US)</option>
+        <option value="en-NG">English (Nigeria)</option>
+        <option value="en-IN">English (India)</option>
+        <option value="en-AU">English (Australia)</option>
+      </select>
+    </div>
+    <div>
+      <label for="device">On-device model</label>
+      <select id="device">
+        <option value="webgpu" selected>GPU (WebGPU, fast)</option>
+        <option value="wasm">CPU (WASM, slower but everywhere)</option>
+      </select>
+    </div>
+    <div>
+      <button id="loadModel">Load on-device model</button>
+    </div>
+  </div>
+  <div id="modelStatus" class="status"></div>
+
+  <h2>Ten lines</h2>
+  <p class="note">For each line: press <b>Run</b>, read the line aloud at your normal pace, then
+  stop. The built-in recogniser stops on its own at the pause; the on-device model stops after
+  about 1.5 s of silence or when you press <b>Stop</b>. Latency is measured from the end of your
+  speech to the finished text — the target for the app is under 1 second.</p>
+  <div id="lines"></div>
+
+  <p class="note" id="footNote"></p>
+</main>
+
+<script type="module">
+// ---------------------------------------------------------------------------
+// The ten test lines: contractions, numbers, a name, an abbreviation, restarts.
+// ---------------------------------------------------------------------------
+const LINES = [
+  'The quick brown fox jumps over the lazy dog.',
+  "It's fine. I can do this.",
+  "Call Dr. Smith at three o'clock.",
+  'My name is Ada and I live in Lagos.',
+  'Twenty one students passed the exam.',
+  "I'd like a coffee, please.",
+  'The meeting starts at half past nine.',
+  "She said she'd be here by five.",
+  "Okay, let's begin.",
+  'Record, replay, and repeat.',
+];
+
+const $ = (id) => document.getElementById(id);
+const linesEl = $('lines');
+const modelStatus = $('modelStatus');
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition || null;
+
+if (!SR) {
+  $('footNote').textContent =
+    'This browser has no built-in speech recognition, so only the on-device model can be tested here.';
+}
+
+// ---------------------------------------------------------------------------
+// Microphone list (on-device model only).
+// ---------------------------------------------------------------------------
+async function fillMics() {
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const mics = devices.filter((d) => d.kind === 'audioinput');
+    const sel = $('mic');
+    sel.innerHTML = '';
+    for (const m of mics) {
+      const opt = document.createElement('option');
+      opt.value = m.deviceId;
+      opt.textContent = m.label || `Microphone ${sel.options.length + 1}`;
+      sel.appendChild(opt);
+    }
+    if (mics.length === 0) {
+      const opt = document.createElement('option');
+      opt.textContent = 'No microphone found';
+      sel.appendChild(opt);
+    }
+  } catch {
+    $('footNote').textContent = 'Microphone list unavailable — grant microphone permission first.';
+  }
+}
+// Labels only appear after permission; ask once, quietly, on load.
+navigator.mediaDevices
+  .getUserMedia({ audio: true })
+  .then((s) => { s.getTracks().forEach((t) => t.stop()); return fillMics(); })
+  .catch(() => fillMics());
+
+// ---------------------------------------------------------------------------
+// On-device model: Whisper tiny (English) via Transformers.js, loaded from CDN.
+// One-time download (~40 MB) cached by the browser afterwards.
+// ---------------------------------------------------------------------------
+let transcriber = null;
+let modelLoading = null;
+
+async function loadModel() {
+  if (transcriber) return transcriber;
+  if (modelLoading) return modelLoading;
+  modelLoading = (async () => {
+    modelStatus.className = 'status';
+    modelStatus.textContent =
+      'Loading the on-device model — first time downloads about 40 MB, then it is cached…';
+    const { pipeline, env } = await import(
+      'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1'
+    );
+    env.allowLocalModels = false;
+    const device = $('device').value;
+    try {
+      transcriber = await pipeline(
+        'automatic-speech-recognition',
+        'onnx-community/whisper-tiny.en',
+        { device },
+      );
+    } catch (e) {
+      if (device !== 'wasm') {
+        modelStatus.textContent = 'GPU failed, falling back to CPU (WASM)…';
+        transcriber = await pipeline(
+          'automatic-speech-recognition',
+          'onnx-community/whisper-tiny.en',
+          { device: 'wasm' },
+        );
+      } else {
+        throw e;
+      }
+    }
+    modelStatus.className = 'status ok';
+    modelStatus.textContent = 'On-device model ready. It runs entirely in this tab.';
+    return transcriber;
+  })();
+  return modelLoading;
+}
+$('loadModel').addEventListener('click', () => loadModel().catch((e) => {
+  modelStatus.className = 'status err';
+  modelStatus.textContent = 'Model failed to load: ' + (e?.message || e);
+}));
+
+// ---------------------------------------------------------------------------
+// Recording for the on-device model: ScriptProcessor chunks, auto-stop on
+// silence, resampled to 16 kHz mono Float32 (what Whisper expects).
+// ---------------------------------------------------------------------------
+function recordLine(deviceId) {
+  return new Promise(async (resolve, reject) => {
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: deviceId ? { deviceId: { exact: deviceId } } : true,
+      });
+    } catch (e) {
+      reject(e);
+      return;
+    }
+    const ctx = new AudioContext({ sampleRate: 16000 });
+    const src = ctx.createMediaStreamSource(stream);
+    const proc = ctx.createScriptProcessor(4096, 1, 1);
+    const chunks = [];
+    let started = false;
+    let quiet = 0;
+    let endedAt = null;
+    const done = () => {
+      proc.disconnect();
+      src.disconnect();
+      stream.getTracks().forEach((t) => t.stop());
+      void ctx.close();
+      const total = chunks.reduce((n, c) => n + c.length, 0);
+      resolve({ samples: concat(chunks, total), endedAt });
+    };
+    proc.onaudioprocess = (ev) => {
+      const input = ev.inputBuffer.getChannelData(0);
+      let sum = 0;
+      for (let i = 0; i < input.length; i++) sum += input[i] * input[i];
+      const rms = Math.sqrt(sum / input.length);
+      if (rms > 0.012) { started = true; quiet = 0; }
+      else if (started) {
+        quiet += 1;
+        if (quiet >= 30 && endedAt === null) { endedAt = performance.now(); done(); return; }
+      }
+      chunks.push(new Float32Array(input));
+    };
+    src.connect(proc);
+    proc.connect(ctx.destination);
+    // Hard cap: 30 s.
+    setTimeout(() => { if (endedAt === null) { endedAt = performance.now(); done(); } }, 30000);
+    window.__stopRecording = done;
+  });
+}
+function concat(chunks, total) {
+  const out = new Float32Array(total);
+  let off = 0;
+  for (const c of chunks) { out.set(c, off); off += c.length; }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Built-in recognition (Web Speech API). Stops on its own at the pause.
+// ---------------------------------------------------------------------------
+function recogniseBuiltIn(lang) {
+  return new Promise((resolve, reject) => {
+    const rec = new SR();
+    rec.lang = lang;
+    rec.continuous = false;
+    rec.interimResults = true;
+    rec.maxAlternatives = 1;
+    let finalText = '';
+    let interimText = '';
+    let speechEndedAt = null;
+    const finish = () => resolve({ text: finalText || interimText, endedAt: speechEndedAt });
+    rec.onresult = (ev) => {
+      let f = '';
+      let i = '';
+      for (let k = ev.resultIndex; k < ev.results.length; k++) {
+        const r = ev.results[k];
+        if (r.isFinal) f += r[0].transcript;
+        else i += r[0].transcript;
+      }
+      if (f) finalText = (finalText + ' ' + f).trim();
+      if (i) interimText = i;
+    };
+    rec.onspeechend = () => { speechEndedAt = performance.now(); };
+    rec.onend = () => finish();
+    rec.onerror = (ev) => {
+      if (ev.error === 'aborted' || ev.error === 'no-speech') finish();
+      else reject(new Error(ev.error));
+    };
+    try { rec.start(); } catch (e) { reject(e); }
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Build the ten line cards.
+// ---------------------------------------------------------------------------
+const cards = LINES.map((text, i) => {
+  const div = document.createElement('div');
+  div.className = 'line';
+  div.innerHTML = `
+    <div class="expected"><b>${i + 1}.</b> ${text}</div>
+    <div class="row">
+      <button class="primary" data-run>Run</button>
+      <button data-stop disabled>Stop</button>
+    </div>
+    <div class="result"><span class="muted">Built-in:</span> <span class="heard" data-built>—</span>
+      <span class="meta" data-built-meta></span></div>
+    <div class="result"><span class="muted">On-device:</span> <span class="heard" data-ondev>—</span>
+      <span class="meta" data-ondev-meta></span></div>
+    <div class="status" data-status></div>`;
+  linesEl.appendChild(div);
+  const builtEl = div.querySelector('[data-built]');
+  const builtMeta = div.querySelector('[data-built-meta]');
+  const ondevEl = div.querySelector('[data-ondev]');
+  const ondevMeta = div.querySelector('[data-ondev-meta]');
+  const status = div.querySelector('[data-status]');
+  const runBtn = div.querySelector('[data-run]');
+  const stopBtn = div.querySelector('[data-stop]');
+
+  const setBusy = (busy) => {
+    runBtn.disabled = busy;
+    stopBtn.disabled = !busy;
+  };
+
+  runBtn.addEventListener('click', async () => {
+    setBusy(true);
+    status.className = 'status';
+    status.textContent = '';
+    builtEl.textContent = '…';
+    ondevEl.textContent = '…';
+    builtMeta.textContent = '';
+    ondevMeta.textContent = '';
+
+    // Run both recognisers over the same utterance: start built-in first
+    // (it needs no permission prompt of its own), then record for on-device.
+    const tasks = [];
+
+    if (SR) {
+      tasks.push(
+        recogniseBuiltIn($('lang').value)
+          .then((r) => {
+            const lat = r.endedAt !== null ? Math.round(performance.now() - r.endedAt) : null;
+            builtEl.textContent = r.text || '(nothing heard)';
+            builtMeta.textContent =
+              r.text || r.endedAt !== null
+                ? ` · end of speech → text: ${lat !== null ? lat + ' ms' : 'n/a'}`
+                : '';
+          })
+          .catch((e) => { builtEl.textContent = 'error: ' + e.message; }),
+      );
+    } else {
+      builtEl.textContent = 'not supported in this browser';
+    }
+
+    tasks.push(
+      (async () => {
+        try {
+          await loadModel();
+          status.textContent = 'Listening — read the line, then pause…';
+          const rec = recordLine($('mic').value);
+          stopBtn.onclick = () => { if (window.__stopRecording) window.__stopRecording(); };
+          const { samples, endedAt } = await rec;
+          stopBtn.onclick = null;
+          status.textContent = 'Transcribing on-device…';
+          const t0 = performance.now();
+          const out = await transcriber(samples, { chunk_length_s: 10 });
+          const lat = Math.round(performance.now() - t0);
+          ondevEl.textContent = out.text.trim() || '(nothing heard)';
+          ondevMeta.textContent =
+            ` · end of speech → text: ${Math.round(t0 - (endedAt ?? t0)) + lat} ms`;
+          status.className = 'status ok';
+          status.textContent = '';
+        } catch (e) {
+          ondevEl.textContent = 'error';
+          status.className = 'status err';
+          status.textContent = e?.message || String(e);
+        }
+      })(),
+    );
+
+    await Promise.allSettled(tasks);
+    setBusy(false);
+  });
+
+  return div;
+});
+
+// Mark which recognisers this browser can run.
+if (!SR) {
+  const note = document.createElement('p');
+  note.className = 'note';
+  note.textContent =
+    'Built-in recognition is missing in this browser — the on-device model below still works.';
+  $('footNote').appendChild(note);
+}
+</script>
+</body>
+</html>
