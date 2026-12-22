@@ -96,10 +96,18 @@
       </select>
     </div>
     <div>
-      <label for="device">On-device model</label>
+      <label for="device">Run on</label>
       <select id="device">
         <option value="webgpu" selected>GPU (WebGPU, fast)</option>
         <option value="wasm">CPU (WASM, slower but everywhere)</option>
+      </select>
+    </div>
+    <div>
+      <label for="model">Model size (downloaded once each)</label>
+      <select id="model">
+        <option value="onnx-community/whisper-tiny.en" selected>tiny — fastest, ~40 MB</option>
+        <option value="onnx-community/whisper-base.en">base — balanced, ~2x bigger</option>
+        <option value="onnx-community/whisper-small.en">small — most accurate, ~6x bigger</option>
       </select>
     </div>
     <div>
@@ -181,47 +189,58 @@ navigator.mediaDevices
 // ---------------------------------------------------------------------------
 let transcriber = null;
 let modelLoading = null;
+let loadedModelId = null;
+
+function modelId() {
+  return $('model').value;
+}
 
 async function loadModel() {
-  if (transcriber) return transcriber;
+  if (transcriber && loadedModelId === modelId()) return transcriber;
   if (modelLoading) return modelLoading;
   modelLoading = (async () => {
     modelStatus.className = 'status';
     modelStatus.textContent =
-      'Loading the on-device model — first time downloads about 40 MB, then it is cached…';
+      'Loading the on-device model — the first time downloads it (about 40 MB for tiny), then it is cached…';
     const { pipeline, env } = await import(
       'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1'
     );
     env.allowLocalModels = false;
     const device = $('device').value;
+    const id = modelId();
     try {
-      transcriber = await pipeline(
-        'automatic-speech-recognition',
-        'onnx-community/whisper-tiny.en',
-        { device },
-      );
+      transcriber = await pipeline('automatic-speech-recognition', id, { device });
     } catch (e) {
       if (device !== 'wasm') {
         modelStatus.textContent = 'GPU failed, falling back to CPU (WASM)…';
-        transcriber = await pipeline(
-          'automatic-speech-recognition',
-          'onnx-community/whisper-tiny.en',
-          { device: 'wasm' },
-        );
+        transcriber = await pipeline('automatic-speech-recognition', id, { device: 'wasm' });
       } else {
         throw e;
       }
     }
+    loadedModelId = id;
     modelStatus.className = 'status ok';
-    modelStatus.textContent = 'On-device model ready. It runs entirely in this tab.';
+    modelStatus.textContent =
+      'On-device model ready (' + id.split('/').pop() + '). It runs entirely in this tab.';
     return transcriber;
-  })();
+  })().catch((e) => {
+    modelLoading = null; // a failure must not poison the cache — allow retry
+    throw e;
+  });
   return modelLoading;
 }
 $('loadModel').addEventListener('click', () => loadModel().catch((e) => {
   modelStatus.className = 'status err';
   modelStatus.textContent = 'Model failed to load: ' + (e?.message || e);
 }));
+for (const id of ['model', 'device']) {
+  $(id).addEventListener('change', () => {
+    transcriber = null;
+    loadedModelId = null;
+    modelStatus.className = 'status';
+    modelStatus.textContent = 'Model changed — press "Load on-device model" (a new size downloads once).';
+  });
+}
 
 // ---------------------------------------------------------------------------
 // Recording for the on-device model: ScriptProcessor chunks, auto-stop on
