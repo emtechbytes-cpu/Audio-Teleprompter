@@ -1,6 +1,6 @@
 # Audio Teleprompter: build prompts
 
-Six prompts to hand to your coding agent, in order, plus one for reporting bugs.
+Seven prompts to hand to your coding agent, in order, plus one for reporting bugs.
 
 ## How to use them
 
@@ -13,11 +13,12 @@ Six prompts to hand to your coding agent, in order, plus one for reporting bugs.
 | 1. Spec and script splitting | You paste a script and see how it is divided |
 | 2. Playback engine | It speaks, pauses and repeats, on a plain test page |
 | 3. The real interface | A usable prompter |
-| 4. Saved scripts, phone, going online | Version 1, installed on your phone |
-| 5. Better audio and earbud controls | Your own voice or a natural one, export as an audio file |
-| 6. Hands-free extras (optional) | It waits for you to finish, and logs your takes |
+| 4. Follow my voice | It waits until it hears you say the line before reading the next |
+| 5. Saved scripts, phone, going online | Version 1, installed on your phone |
+| 6. Better audio and earbud controls | Your own voice or a natural one, export as an audio file |
+| 7. Take log (optional) | A list of good and bad takes to speed up editing |
 
-Use Prompts 1 to 4 on a real recording before you start 5. What annoys you in practice should shape what comes next.
+Use Prompts 1 to 5 on a real recording before you start 6. What annoys you in practice should shape what comes next.
 
 To change a default, such as pause length, edit the settings table in Prompt 1 before you paste it.
 
@@ -329,7 +330,7 @@ DESIGN: calm, focused and high contrast, like a piece of recording equipment. On
 
 ERRORS: no voices, speech failure and an empty script each need a clear message saying what to do.
 
-DO NOT build: saved scripts, offline use, other voices.
+DO NOT build: saved scripts, offline use, other voices, microphone features. The next prompt adds a mode where the app listens for me to say the line, so design the LISTEN / SPEAK area to take a "listening" state later.
 
 DONE WHEN: all tests, typecheck and build pass; the main flow is checked in a real browser at 360x800, 800x360 and 1440x900; and very long phrases still fit. Keep the old test page only at a separate /debug address.
 
@@ -340,7 +341,71 @@ Then stop. Report, with screenshots if you can take them, and list anything unte
 
 ---
 
-## Prompt 4: saved scripts, phone and going online
+## Prompt 4: follow my voice
+
+`````text
+Read SPEC.md in full first, then look at the existing code. This prompt adds a main feature to Audio Teleprompter: "Follow my voice". After reading me a line, the app listens through the microphone. It reads the next line only once it has heard me say the current one. The app follows my pace instead of a timer.
+
+THE RULE THAT MATTERS MOST: in this mode the app never moves on by itself until it has heard the line. When unsure, it waits or replays the line. It never skips ahead.
+
+HOW IT BEHAVES
+- It is a third Gap type, next to "Match my line" and "Fixed", for Echo mode only. The timed gap types must behave exactly as before.
+- After a unit is spoken, the engine enters a new "listening" state instead of the timed gap. When the line is heard, playback continues as it would after a gap, including paragraph and chapter pauses. With repeats on, every play must be heard.
+- Setting "How it checks":
+  - "Listen for me to finish": moves on once I have started speaking and then been quiet for 0.8 s (adjustable, 0.4 to 3 s). It does not know which words I said.
+  - "Check my words": moves on once enough of the line's words were heard, in order, and I have been quiet for 0.6 s (adjustable, 0.3 to 3 s).
+- Setting "How strict", for "Check my words": Relaxed 50%, Normal 70% (default), Strict 90% of the words. At least one of the last two words must also be heard, so a half-finished line doesn't pass. For lines of 1 to 3 words, allow at most one missed word, and always require at least one match.
+- Matching ignores capitals and punctuation, treats "three" and "3" or "it's" and "it is" as equal, and allows near matches, because names and accents are often misheard. If I stumble and start the line again, the second attempt counts.
+- If I stop for 2.5 s without enough words matching, or say nothing for 8 s (both adjustable), replay the line and listen again. After two replays of the same unit, stop replaying, keep listening, and show "Say it again, or press Accept".
+- New control, Accept: treat the current unit as heard and continue. Large button, shown only while listening; Enter key; and Page Down means Accept while listening and Next otherwise. All other controls work in the listening state as they do in a gap. Pausing turns listening off.
+- People often start repeating before the voice has fully finished. Keep the last half second of microphone audio from before listening starts so the first word isn't lost.
+
+SCREEN
+- Show clearly: LISTEN (the app is talking), YOUR TURN (it is listening), HEARD (brief confirmation), and TRY AGAIN. Readable from 2 metres, without relying on colour alone.
+- Show a microphone level so I can see that it hears me. With "Check my words", mark words as they are recognised, if the chosen recogniser gives results early enough.
+
+MICROPHONE
+- Ask for permission only when I turn this mode on, and explain why.
+- Let me choose the microphone. Warn me if it's my Bluetooth earbuds, because using that microphone usually lowers the sound quality I hear.
+- A short setup check: measure room noise, ask me to say one line from where I'll be standing, and tell me if it's too quiet. Also check whether the microphone can hear the app's own voice; if so, tell me to use an earpiece.
+- If permission is refused or the microphone disconnects mid-session, pause and offer to switch to timed gaps. Don't switch silently.
+- Do not save recordings. Do not send my voice anywhere unless I pick an online recogniser, and label that choice clearly.
+
+CODE
+- Add a Listener dependency beside Speaker and Clock, so the engine can be tested with a fake one. Keep all timeouts in the engine using Clock. Late results from an earlier line must be ignored, using the same run numbers as speech.
+- Put word matching in its own plain function: expected text + heard text + strictness -> matched or not, and which words.
+
+DO IT IN THIS ORDER
+Part A. Build the listening state, controls, screen, microphone setup and "Listen for me to finish". This needs no speech recognition. Test and commit.
+
+Part B. Research speech recognition for "Check my words", then STOP and ask me.
+  Compare the browser's built-in speech recognition, a model that runs on my device in the browser, and one paid online service. Use current official documentation, not memory. For each: which browsers and phones it works on, whether my voice leaves the device, whether it works offline, whether it can use the microphone I chose, download size, expected delay, and cost. Recommend one.
+  Give me a small test page for the free options where I read 10 lines in my own voice and see what was heard and how long it took. Accuracy with my accent matters more than published scores. Wait for my choice.
+
+Part C. After I choose, build "Check my words" behind the Listener interface. Aim for the next line to start within one second of me finishing. Measure the delay and report it.
+
+Update SPEC.md as part of this work: settings, playback order, controls, the listening state and platform problems.
+
+TESTS, using a fake Listener and fake Clock:
+- heard first time; heard after one replay; never heard (must never move on by itself)
+- silence, a long hesitation mid-line, constant background noise
+- matching: exact, one word wrong, a missing ending, a restarted line, the wrong line, numbers, contractions, a misheard name, one-word lines
+- every control while listening, late results after Next or Pause, repeats, the last line of the script
+- changing the gap type during playback; permission refused; microphone lost
+- all earlier tests still pass unchanged
+
+DO NOT build: saved scripts, offline use, other reading voices, recording.
+
+DONE WHEN: tests, typecheck and build pass, and I have a checklist to run with a real microphone: normal speech, quiet speech, standing 2 metres away, a fan or traffic in the background, stumbling, and staying silent. Phones need HTTPS for the microphone, so test on the computer first and say what is still untested on a phone.
+
+Then stop and report, including the measured delay and anything untested. Commit locally. Do not push, publish or spend money without my approval.
+`````
+
+**Try it yourself:** first use "Listen for me to finish" for a full script. Then, on the test page, read 10 lines the way you talk on camera and look at what it heard. Try stumbling on purpose: it should replay the line, not move on.
+
+---
+
+## Prompt 5: saved scripts, phone and going online
 
 `````text
 Read SPEC.md in full first, then look at the existing code. This prompt finishes version 1 of Audio Teleprompter: saving, phone support and getting it online.
@@ -351,7 +416,7 @@ BUILD:
    - A list of scripts stored on the device: create, open, rename, duplicate, delete with undo.
    - Save automatically while typing, and save immediately when the page is hidden or closed.
    - Each script remembers its settings and last position. On opening, offer "Continue" and "Start over".
-   - Named setting presets. Include three: "Repeat after me" (the defaults), "Two takes" (Play each sentence = 2), "Speak along" (Shadow mode).
+   - Named setting presets. Include four: "Repeat after me" (the defaults), "Follow my voice" (Gap type = Follow my voice), "Two takes" (Play each sentence = 2), "Speak along" (Shadow mode).
    - Export all scripts and settings to one file, and import it again without silently overwriting anything.
    - Version the stored data so future updates can migrate it. If storage is full or blocked, say so and keep the text on screen.
 
@@ -362,7 +427,7 @@ BUILD:
    - Respect notches and home bars. Prevent double-tap zoom on the controls.
 
 3. A short in-app help page
-   - How Echo and Shadow differ, and when to use each.
+   - How Echo and Shadow differ, and when to use each. What "Follow my voice" does and how to set up the microphone.
    - Recommend running the prompter on a different device from the camera, because filming on the same phone may stop the audio or switch the microphone to the earbuds.
    - Use one earbud, at a volume the camera's microphone won't pick up.
 
@@ -374,14 +439,14 @@ BUILD:
 
 DONE WHEN: tests cover saving, migration, import conflicts and blocked storage; typecheck and build pass; and the production build opens offline in a real browser and speaks a script with an on-device voice.
 
-Then give me a checklist to run on a real phone, for both iPhone Safari and Android Chrome: voices appear, 10-minute session without a skipped line, screen stays on, first word not clipped on Bluetooth, incoming call, switching apps, rotation, opening and speaking offline. Say plainly what you could not test yourself. Commit locally. Do not push or publish without my approval.
+Then give me a checklist to run on a real phone, for both iPhone Safari and Android Chrome: voices appear, 10-minute session without a skipped line, screen stays on, first word not clipped on Bluetooth, incoming call, switching apps, rotation, opening and speaking offline, and "Follow my voice" (microphone permission, voice still playing in the earpiece at normal quality while the microphone is on, hearing me from 2 metres). State whether "Follow my voice" works offline. Say plainly what you could not test yourself. Commit locally. Do not push or publish without my approval.
 `````
 
 **Try it yourself:** run the phone checklist, then use it for a few real videos before continuing.
 
 ---
 
-## Prompt 5: better audio and earbud controls
+## Prompt 6: better audio and earbud controls
 
 `````text
 Read SPEC.md in full first, then look at the existing code. Version 1 of Audio Teleprompter works with the browser's built-in voices. This prompt adds real audio files, which sound better and make locked-screen playback and earbud buttons possible.
@@ -407,6 +472,7 @@ AFTER I CHOOSE, BUILD:
    - Offer it as "Locked-screen mode" and as a downloadable audio file that plays in any music app.
    - Changing a setting means rendering again. Say so in the interface.
    - Browser voices can't be captured into a file, so this needs a recorded or generated clip for every speech item. If any are missing, list them and offer to record or generate them. Never leave them out silently.
+   - "Follow my voice" can't work in a fixed track. Use "Match my line" gaps there and tell the user.
    - Watch memory use on long scripts.
 
 5. Earbud and lock-screen buttons, using the Media Session API in locked-screen mode: play/pause = Pause/Resume, next = Next, previous = Repeat. Let me swap "previous" between Repeat and Back. Earbuds differ, so add a small screen that shows which button press was received.
@@ -422,30 +488,20 @@ Then stop and report, including anything untested. Commit locally. Do not push, 
 
 ---
 
-## Prompt 6 (optional): hands-free extras
+## Prompt 7 (optional): take log
 
 `````text
-Read SPEC.md in full first, then look at the existing code. This prompt adds two optional features to Audio Teleprompter. Both are off by default, and existing behaviour must not change when they are off.
+Read SPEC.md in full first, then look at the existing code. This prompt adds an optional take log to Audio Teleprompter: a record of the session that makes video editing faster. It is off by default, and existing behaviour must not change when it is off.
 
-1. "Wait for me": instead of a timed gap, the app listens and moves on when I finish the line.
-   - Detect only whether someone is speaking. No transcription, no recording, and nothing leaves the device.
-   - Move on after I have started speaking and then been quiet for 0.8 s (adjustable from 0.4 to 3 s).
-   - If I never start, wait 8 s (adjustable), then repeat the unit once, then pause.
-   - Set a maximum wait so background noise can't hang the session. Include a short calibration step for room noise.
-   - Ignore the microphone while the app itself is speaking.
-   - Let me choose the microphone, and warn me if it's the Bluetooth earbuds, because using that microphone usually lowers audio quality.
-   - If permission is refused or the microphone disconnects, go back to timed gaps and tell me.
-   - This works only with the screen on, not in locked-screen mode.
+- For each unit, log the time since the session started, the text, which play it was, and whether it came from a repeat setting, Repeat or a Redo.
+- With "Follow my voice" on, also log whether the line was heard, replayed or accepted by hand.
+- Add "Mark good take" (key G) and "Mark bad take" (key B), applied to the current unit.
+- Add a sync beep plus a full-screen flash at the start, so I can line the log up with my video. The beep must be able to play from the device's speaker for the camera to hear it; if the browser can't switch outputs, tell me to clap instead.
+- After a session, show the log and let me download it as CSV. Before adding another format, ask which video editor I use and check what it can import.
 
-2. Take log: a record that makes editing faster.
-   - For each unit, log the time since the session started, the text, which play it was, and whether it came from a repeat, Repeat or a Redo.
-   - Add "Mark good take" (key G) and "Mark bad take" (key B), applied to the current unit.
-   - Add a sync beep plus a full-screen flash at the start, so I can line the log up with my video. The beep must be able to play from the device's speaker for the camera to hear it; if the browser can't switch outputs, tell me to clap instead.
-   - After a session, show the log and let me download it as CSV. Before adding another format, ask which video editor I use and check what it can import.
+Update SPEC.md, and add tests for the log contents.
 
-Update SPEC.md, and add tests for detection using simulated volume levels (speech, a mid-line hesitation, constant noise, silence) and for the log contents.
-
-DONE WHEN: tests, typecheck and build pass, and turning both features off gives exactly the previous behaviour.
+DONE WHEN: tests, typecheck and build pass, and turning the log off gives exactly the previous behaviour.
 
 Then stop and report, including anything untested. Commit locally. Do not push.
 `````
