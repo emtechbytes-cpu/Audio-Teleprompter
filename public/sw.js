@@ -26,8 +26,7 @@ const SHELL_URLS = ['./', './index.html', './manifest.webmanifest', './icon-192.
  * Read their names from the page (and the stylesheet) and store them too.
  * Large on-demand files (the speech recogniser) are not named there.
  */
-async function cacheBuiltAssets(cache) {
-  const page = await (await fetch('./index.html')).text();
+async function cacheBuiltAssets(cache, page) {
   const urls = [...page.matchAll(/(?:src|href)="([^"]*assets\/[^"]+)"/g)].map(
     (match) => new URL(match[1], self.registration.scope).href,
   );
@@ -37,7 +36,11 @@ async function cacheBuiltAssets(cache) {
       urls.push(new URL(match[1], url).href);
     }
   }
-  await cache.addAll([...new Set(urls)]);
+  const missing = [];
+  for (const url of new Set(urls)) {
+    if (!(await cache.match(url))) missing.push(url);
+  }
+  await cache.addAll(missing);
 }
 
 self.addEventListener('install', (event) => {
@@ -48,10 +51,11 @@ self.addEventListener('install', (event) => {
     caches
       .open(SHELL_CACHE)
       .then(async (cache) => {
+        // The files first: a page saved without them would open blank. If
+        // anything fails, the browser tries the whole installation again.
+        await cacheBuiltAssets(cache, await (await fetch('./index.html')).text());
         await cache.addAll(SHELL_URLS);
-        await cacheBuiltAssets(cache);
-      })
-      .catch(() => undefined),
+      }),
   );
 });
 
@@ -77,12 +81,20 @@ function isCacheable(response) {
 /* The newest page when it comes quickly, else the saved one. */
 async function openPage(event, request) {
   const cache = await caches.open(SHELL_CACHE);
-  const fresh = fetch(request).then(async (response) => {
-    if (isCacheable(response)) await cache.put(request, response.clone());
-    return response;
-  });
-  // A late answer still refreshes the saved copy for next time.
-  event.waitUntil(fresh.catch(() => undefined));
+  const fresh = fetch(request);
+  // Keep the newest page for next time, also when it came too late for now.
+  // Its files go first: until they are all here, the old page must stay, or
+  // the next opening without a connection would be blank.
+  event.waitUntil(
+    fresh
+      .then(async (response) => {
+        if (!isCacheable(response)) return;
+        const copy = response.clone();
+        await cacheBuiltAssets(cache, await response.clone().text());
+        await cache.put(request, copy);
+      })
+      .catch(() => undefined),
+  );
   const saved =
     (await cache.match(request)) ||
     (await cache.match('./index.html')) ||

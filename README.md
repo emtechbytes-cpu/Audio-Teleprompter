@@ -53,8 +53,10 @@ Then, with `npm run dev` running:
 1. Prepare a script with a VoiceStudio voice and press **Send to phone**.
 2. First time only: switch on Tailscale on the iPhone, scan the code, and in
    Safari choose *Share* → *Add to Home Screen*. Always open it from there;
-   Safari and the Home Screen app keep separate scripts.
-3. Open the app on the phone. The script arrives by itself.
+   scripts do not arrive in Safari itself.
+3. Open the app from the Home Screen while Tailscale is still on, and wait until
+   the script appears. After that the phone needs neither the computer nor
+   Tailscale.
 4. Choose **Pocket mode**, press Start, lock the phone.
 
 | Earbuds | Lock screen | What it does |

@@ -44,16 +44,21 @@ export default function PhoneSheet(props: PhoneSheetProps) {
     let gone = false;
     setProblem(null);
     setSentAt(null);
-    sendRef.current().then(
-      (at) => {
-        if (!gone) setSentAt(at);
-      },
-      (error: unknown) => {
-        if (!gone) setProblem(error instanceof Error ? error.message : 'The script could not be sent.');
-      },
-    );
+    // A moment later, so that a panel opened and closed at once sends nothing
+    // (development mode does exactly that, and would send everything twice).
+    const timer = window.setTimeout(() => {
+      sendRef.current().then(
+        (at) => {
+          if (!gone) setSentAt(at);
+        },
+        (error: unknown) => {
+          if (!gone) setProblem(error instanceof Error ? error.message : 'The script could not be sent.');
+        },
+      );
+    }, 0);
     return () => {
       gone = true;
+      window.clearTimeout(timer);
     };
   }, [scriptId, tries]);
 
@@ -162,7 +167,10 @@ function FirstTime({ url }: { url: string }) {
           <li>Open the Tailscale app on the phone and switch it on.</li>
           <li>Point the camera at this code and open the link in Safari.</li>
           <li>Tap Share, then “Add to Home Screen”.</li>
-          <li>From now on, open Teleprompter from the Home Screen.</li>
+          <li>
+            Open Teleprompter from the Home Screen while Tailscale is still on. Wait until the script
+            appears.
+          </li>
         </ol>
       </div>
       <p className="phone-link-row">

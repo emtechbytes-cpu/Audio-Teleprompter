@@ -182,6 +182,7 @@ function errorText(e: unknown): string {
 const PAGE_ORIGIN = typeof window === 'undefined' ? '' : window.location.origin;
 /** On the phone: VoiceStudio is out of reach, but scripts can arrive. */
 const AWAY = typeof window !== 'undefined' && isAway(window.location.hostname);
+const SAFARI_TAB = isPlainSafariTab();
 const TOUCH_DEVICE =
   typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches === true;
 const INBOX_EVERY_MS = 5000;
@@ -1427,7 +1428,10 @@ export default function App() {
 
   // On the phone, look for scripts from the computer, but never during a
   // session and only while the app is being looked at.
-  const watchInbox = AWAY && !import.meta.env.DEV && screen === 'script' && !hasSession;
+  // Not in a Safari tab: the script would land in Safari's storage, where the
+  // Home Screen app cannot see it, and the computer would call it delivered.
+  const watchInbox =
+    AWAY && !SAFARI_TAB && !import.meta.env.DEV && screen === 'script' && !hasSession;
   useEffect(() => {
     if (!watchInbox) return;
     const look = (): void => {
@@ -1852,7 +1856,7 @@ export default function App() {
         onSendToPhone={canReachPhone ? () => setPhoneOpen(true) : undefined}
         onPocketMode={AWAY || (TOUCH_DEVICE && !canReachPhone) ? handlePocketMode : undefined}
         phoneNote={phoneNote}
-        safariTab={AWAY && isPlainSafariTab()}
+        safariTab={AWAY && SAFARI_TAB}
         onRecordLineAgain={(pieces) => hear(pieces, settings.voiceId, true)}
         hearNote={hearNote}
         onOpenFile={(file) => void handleOpenFile(file)}

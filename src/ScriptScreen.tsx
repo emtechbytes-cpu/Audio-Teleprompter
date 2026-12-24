@@ -449,7 +449,7 @@ function Notices(props: ScriptScreenProps & { noVoices: boolean }) {
       {props.away === true && props.safariTab === true && (
         <p className="notice notice-news">
           <strong>Add this app to your Home Screen.</strong> Tap Share, then “Add to Home Screen”, and
-          open it from there. Safari keeps its scripts apart from the Home Screen app.
+          open it from there. Scripts from your computer only arrive in that app, not in Safari.
         </p>
       )}
       {props.storageProblemMessage !== null && (
