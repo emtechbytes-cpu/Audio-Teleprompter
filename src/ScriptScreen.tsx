@@ -11,14 +11,12 @@ import { parseScript } from './parser';
 import { directionsOf, itemsOf } from './lines';
 import { estimateChaptersMs, formatDurationMs } from './estimate';
 import type { PlaybackSettings } from './engine';
-import type { BrowserVoiceInfo } from './browserSpeaker';
 import type { StoredPosition } from './library';
 import { MODES, modeOf, modePatch } from './modes';
 import type { ModeId } from './modes';
 import { Segmented, Slider } from './controls';
 import MicPanel from './MicPanel';
 import type { MicSetupState } from './MicPanel';
-import { shortVoiceName } from './VoicePicker';
 import Icon from './icons';
 import type { IconName } from './icons';
 import { PrepareBar } from './StudioPanel';
@@ -31,9 +29,6 @@ export interface ScriptScreenProps {
   onScriptTextChange(text: string): void;
   settings: PlaybackSettings;
   onSettingsChange(patch: Partial<PlaybackSettings>): void;
-  voices: BrowserVoiceInfo[];
-  voicesSettled: boolean;
-  speechSupported: boolean;
   startError: string | null;
   storageProblemMessage: string | null;
   hasPausedSession: boolean;
@@ -48,7 +43,7 @@ export interface ScriptScreenProps {
   origin: string;
   onPrepare(): void;
   onCancelPrepare(): void;
-  /** On the phone: nothing can be recorded here. */
+  /** On the phone: VoiceStudio cannot be reached from here. */
   away?: boolean;
   /** Present when this computer can reach a phone. */
   onSendToPhone?(): void;
@@ -89,7 +84,7 @@ interface Row {
 }
 
 export default function ScriptScreen(props: ScriptScreenProps) {
-  const { scriptText, settings, onSettingsChange, voices, speechSupported, lastPosition } = props;
+  const { scriptText, settings, onSettingsChange, lastPosition } = props;
   const [view, setView] = useState<'write' | 'lines'>('write');
   const [dropping, setDropping] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -124,11 +119,8 @@ export default function ScriptScreen(props: ScriptScreenProps) {
   // Line 1 is simply the start.
   const canContinue = continueRow !== undefined && continueRow.number > 1;
 
-  const noVoices = props.voicesSettled && voices.length === 0;
   const { studio } = props;
-  const studioReady = studio.voiceName !== null && studio.missing === 0;
-  const canStart = words > 0 && (studioReady || (speechSupported && !noVoices));
-  const voice = voices.find((v) => v.voiceId === settings.voiceId);
+  const canStart = words > 0 && studio.checking !== true && studio.missing === 0;
 
   return (
     <div
@@ -170,7 +162,7 @@ export default function ScriptScreen(props: ScriptScreenProps) {
         </div>
       </header>
 
-      <Notices {...props} noVoices={noVoices} />
+      <Notices {...props} />
 
       <main className="studio-main">
         <section className={`paper${dropping ? ' paper-drop' : ''}`} aria-label="Script">
@@ -254,7 +246,6 @@ export default function ScriptScreen(props: ScriptScreenProps) {
                                 type="button"
                                 className="line-hear"
                                 onClick={() => props.onHearLine(row.pieces)}
-                                disabled={!speechSupported && studio.voiceName === null}
                                 aria-label={`Hear line ${row.number}: ${row.text}`}
                               >
                                 <span className="line-number">{row.number}</span>
@@ -270,7 +261,7 @@ export default function ScriptScreen(props: ScriptScreenProps) {
                                   )}
                                 </span>
                               </button>
-                              {studio.voiceName !== null && props.away !== true && (
+                              {studio.fromStudio && props.away !== true && (
                                 <button
                                   type="button"
                                   className="btn btn-small btn-quiet line-start"
@@ -370,11 +361,8 @@ export default function ScriptScreen(props: ScriptScreenProps) {
               <span>
                 <span className="rail-more-title">Voice and all settings</span>
                 <span className="hint">
-                  {studio.voiceName !== null
-                    ? `${studio.voiceName}${studioReady && words > 0 ? ' · ready' : ''}`
-                    : voice === undefined
-                      ? 'Automatic voice'
-                      : shortVoiceName(voice.name)}
+                  {studio.voiceName}
+                  {canStart && ' · ready'}
                 </span>
               </span>
             </button>
@@ -403,10 +391,10 @@ export default function ScriptScreen(props: ScriptScreenProps) {
         <div className="dock-actions">
           {props.hasPausedSession ? (
             <>
-              <button type="button" className="btn" onClick={() => props.onStart()}>
+              <button type="button" className="btn" disabled={!canStart} onClick={() => props.onStart()}>
                 Start over
               </button>
-              <button type="button" className="btn btn-accent btn-start" onClick={props.onResume}>
+              <button type="button" className="btn btn-accent btn-start" disabled={!canStart} onClick={props.onResume}>
                 <Icon name="play" />
                 Resume
               </button>
@@ -434,8 +422,7 @@ export default function ScriptScreen(props: ScriptScreenProps) {
   );
 }
 
-function Notices(props: ScriptScreenProps & { noVoices: boolean }) {
-  const onlineOnly = props.voices.length > 0 && props.voices.every((v) => !v.localService);
+function Notices(props: ScriptScreenProps) {
   return (
     <div className="notices">
       {props.phoneNote !== undefined && props.phoneNote !== null && (
@@ -456,24 +443,6 @@ function Notices(props: ScriptScreenProps & { noVoices: boolean }) {
         <p className="notice" role="alert">
           <strong>Saving is not working.</strong> {props.storageProblemMessage} Your text stays on
           screen. Export your scripts from “My scripts” to keep them safe.
-        </p>
-      )}
-      {!props.speechSupported && (
-        <p className="notice" role="alert">
-          <strong>This browser cannot speak.</strong> Try Chrome, Edge or Safari, or check your
-          browser's speech settings.
-        </p>
-      )}
-      {props.speechSupported && props.noVoices && props.studio.voiceName === null && (
-        <p className="notice" role="alert">
-          <strong>No speech voices found.</strong> Add or enable a voice in your device or browser
-          speech settings, then reload this page.
-        </p>
-      )}
-      {props.speechSupported && onlineOnly && (
-        <p className="notice">
-          <strong>Only online voices.</strong> An online voice sends your script text to the voice
-          provider. You will be asked before one is used.
         </p>
       )}
       {props.startError !== null && (

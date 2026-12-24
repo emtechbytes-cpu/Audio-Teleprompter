@@ -1,10 +1,14 @@
 /**
- * VoiceStudio as seen by the screens: is it reachable, which voices it has,
- * which lines are recorded, and the recording job itself.
+ * The voices as seen by the screens: which one is chosen, which lines are
+ * recorded in it, and the recording job itself. Kokoro voices are made in this
+ * browser; VoiceStudio voices come from that program, when it is open.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ClipStore } from './clipStore';
 import { clipKey, createClipStore } from './clipStore';
+import type { Kokoro } from './kokoroApi';
+import { createKokoro } from './kokoroApi';
+import { KOKORO_VOICES, isKokoroVoice } from './kokoroVoices';
 import { prepareLine, prepareLines } from './prepare';
 import type { PrepareDeps } from './prepare';
 import type { StudioProblem, StudioVoice } from './studioApi';
@@ -22,15 +26,26 @@ export interface StudioState {
   voices: StudioVoice[];
   connection: 'unknown' | 'connecting' | 'connected';
   trouble: StudioTrouble | null;
-  /** Name of the chosen VoiceStudio voice, or null when another is chosen. */
-  voiceName: string | null;
+  voiceName: string;
+  /** The chosen voice comes from VoiceStudio, not from this browser. */
+  fromStudio: boolean;
+  /** Megabytes still to download before the chosen voice can speak, or null. */
+  toDownload: number | null;
+  /** Set while the voice itself is being downloaded. */
+  download: { loaded: number; total: number } | null;
   /** Lines this script needs with the current settings. */
   total: number;
   missing: number;
   /** Still looking at which lines are recorded; `missing` means nothing yet. */
   checking?: boolean;
   /** Set while recording. */
-  job: { done: number; total: number; startedAt: number; lineStartedAt: number } | null;
+  job: {
+    done: number;
+    total: number;
+    /** When the first line was finished: before that, the voice is loading. */
+    firstDoneAt: number | null;
+    lineStartedAt: number;
+  } | null;
   /** All recordings kept in this browser, for every script and voice. */
   saved: number;
 }
@@ -60,7 +75,7 @@ function rememberedVoices(): StudioVoice[] {
   }
 }
 
-export function useStudioVoice(voiceId: string | undefined, texts: string[]) {
+export function useStudioVoice(voiceId: string, texts: string[]) {
   const storeRef = useRef<ClipStore | null>(null);
   if (storeRef.current === null) storeRef.current = createClipStore();
   const store = storeRef.current;
@@ -72,6 +87,20 @@ export function useStudioVoice(voiceId: string | undefined, texts: string[]) {
   const [checking, setChecking] = useState(true);
   const [job, setJob] = useState<StudioState['job']>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const [download, setDownload] = useState<StudioState['download']>(null);
+  const [kokoroNeeds, setKokoroNeeds] = useState<number | null>(null);
+  const kokoroRef = useRef<Kokoro | null>(null);
+  const kokoro = (kokoroRef.current ??= createKokoro(setDownload));
+
+  const checkDownload = useCallback(async (): Promise<number | null> => {
+    const { megabytes } = await kokoro.needs();
+    setKokoroNeeds(megabytes);
+    return megabytes;
+  }, [kokoro]);
+  useEffect(() => {
+    void checkDownload();
+    return () => kokoro.release();
+  }, [checkDownload, kokoro]);
 
   const refreshKnown = useCallback(async (): Promise<void> => {
     try {
@@ -86,7 +115,7 @@ export function useStudioVoice(voiceId: string | undefined, texts: string[]) {
     void refreshKnown();
   }, [refreshKnown]);
 
-  const chosen = isStudioVoice(voiceId) ? voiceId : null;
+  const fromStudio = isStudioVoice(voiceId);
 
   const cancel = useCallback((): void => {
     abortRef.current?.abort();
@@ -94,16 +123,17 @@ export function useStudioVoice(voiceId: string | undefined, texts: string[]) {
     setJob(null);
   }, []);
   // Recording for a voice nobody has chosen any more is wasted work.
-  useEffect(() => cancel, [chosen, cancel]);
+  useEffect(() => cancel, [voiceId, cancel]);
 
   const deps = useMemo<PrepareDeps>(
     () => ({
-      record: (text, id, options) => recordLine(text, id, options),
+      record: (text, id, options) =>
+        isKokoroVoice(id) ? kokoro.record(text, id, options) : recordLine(text, id, options),
       store,
       wait: (ms) => new Promise((resolve) => window.setTimeout(resolve, ms)),
       now: () => Date.now(),
     }),
-    [store],
+    [kokoro, store],
   );
 
   const connect = useCallback(async (): Promise<void> => {
@@ -125,28 +155,32 @@ export function useStudioVoice(voiceId: string | undefined, texts: string[]) {
   }, []);
 
   const missingTexts = useMemo(
-    () => (chosen === null ? [] : texts.filter((text) => !known.has(clipKey(chosen, text)))),
-    [chosen, texts, known],
+    () => texts.filter((text) => !known.has(clipKey(voiceId, text))),
+    [voiceId, texts, known],
   );
 
   /** Record what is missing, or every line again. */
   const prepare = useCallback(
     async (again = false): Promise<void> => {
-      if (chosen === null || abortRef.current !== null) return;
+      if (abortRef.current !== null) return;
       const wanted = again ? texts : missingTexts;
       if (wanted.length === 0) return;
       const abort = new AbortController();
       abortRef.current = abort;
       setTrouble(null);
-      const startedAt = Date.now();
-      setJob({ done: 0, total: wanted.length, startedAt, lineStartedAt: startedAt });
+      let firstDoneAt: number | null = null;
+      setJob({ done: 0, total: wanted.length, firstDoneAt, lineStartedAt: Date.now() });
+      // Without this the browser may clear the voice when it is short of room.
+      void navigator.storage?.persist?.().catch(() => false);
       try {
-        await prepareLines(wanted, chosen, deps, {
+        await prepareLines(wanted, voiceId, deps, {
           signal: abort.signal,
           onDone: (text, done) => {
-            setKnown((old) => new Set(old).add(clipKey(chosen, text)));
+            setKnown((old) => new Set(old).add(clipKey(voiceId, text)));
             if (abortRef.current === abort) {
-              setJob({ done, total: wanted.length, startedAt, lineStartedAt: Date.now() });
+              const now = Date.now();
+              firstDoneAt ??= now;
+              setJob({ done, total: wanted.length, firstDoneAt, lineStartedAt: now });
             }
           },
         });
@@ -157,9 +191,10 @@ export function useStudioVoice(voiceId: string | undefined, texts: string[]) {
           abortRef.current = null;
           setJob(null);
         }
+        void checkDownload();
       }
     },
-    [chosen, deps, missingTexts, texts],
+    [checkDownload, deps, missingTexts, texts, voiceId],
   );
 
   /** Make sure these texts are recorded, now. `redo` asks for a new reading. */
@@ -189,7 +224,7 @@ export function useStudioVoice(voiceId: string | undefined, texts: string[]) {
   /** A voice whose recordings arrived from the computer. */
   const adopt = useCallback(
     async (voice: StudioVoice): Promise<void> => {
-      setVoices((old) => {
+      if (isStudioVoice(voice.voiceId)) setVoices((old) => {
         const next = [...old.filter((v) => v.voiceId !== voice.voiceId), voice];
         try {
           localStorage.setItem(VOICES_KEY, JSON.stringify(next));
@@ -208,14 +243,18 @@ export function useStudioVoice(voiceId: string | undefined, texts: string[]) {
     connection,
     trouble,
     voiceName:
-      chosen === null
-        ? null
-        : (voices.find((v) => v.voiceId === chosen)?.name ?? 'VoiceStudio voice'),
-    total: chosen === null ? 0 : texts.length,
+      [...KOKORO_VOICES, ...voices].find((v) => v.voiceId === voiceId)?.name ?? 'VoiceStudio voice',
+    fromStudio,
+    toDownload: fromStudio ? null : kokoroNeeds,
+    download,
+    total: texts.length,
     missing: missingTexts.length,
     checking,
     job,
     saved: known.size,
   };
-  return { state, store, connect, prepare, cancel, ensure, deleteAll, adopt };
+  /** Free the memory and graphics card the voice uses; it reopens by itself. */
+  const release = useCallback((): void => kokoro.release(), [kokoro]);
+
+  return { state, store, connect, prepare, cancel, ensure, deleteAll, adopt, release, checkDownload };
 }

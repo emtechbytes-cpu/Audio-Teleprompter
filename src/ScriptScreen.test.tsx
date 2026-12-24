@@ -4,7 +4,8 @@ import ScriptScreen from './ScriptScreen';
 import type { ScriptScreenProps } from './ScriptScreen';
 import SettingsSheet from './SettingsSheet';
 import type { SettingsSheetProps } from './SettingsSheet';
-import VoicePicker, { shortVoiceName } from './VoicePicker';
+import VoicePicker from './VoicePicker';
+import { DEFAULT_VOICE_ID } from './kokoroVoices';
 import { DEFAULT_SETTINGS } from './engine';
 import { DEFAULT_PREFERENCES } from './preferences';
 import type { StudioState } from './useStudioVoice';
@@ -16,7 +17,10 @@ const noStudio: StudioState = {
   voices: [],
   connection: 'unknown',
   trouble: null,
-  voiceName: null,
+  voiceName: 'Emma',
+  fromStudio: false,
+  toDownload: null,
+  download: null,
   total: 0,
   missing: 0,
   job: null,
@@ -30,9 +34,6 @@ const baseProps: ScriptScreenProps = {
   onScriptTextChange: noop,
   settings: { ...DEFAULT_SETTINGS },
   onSettingsChange: noop,
-  voices: [],
-  voicesSettled: false,
-  speechSupported: true,
   startError: null,
   storageProblemMessage: null,
   hasPausedSession: false,
@@ -58,19 +59,17 @@ const settingsProps: SettingsSheetProps = {
   onSettingsChange: noop,
   preferences: DEFAULT_PREFERENCES,
   onPreferencesChange: noop,
-  voices: [],
-  language: 'en-GB',
-  speechSupported: true,
+  voiceId: DEFAULT_VOICE_ID,
+  voiceNote: null,
+  onDeleteRecordings: noop,
   onChooseVoice: noop,
   voicePreviewError: null,
   studioVoices: {
     studio: noStudio,
     origin: 'http://localhost:5199',
-    note: null,
     onConnect: noop,
     onChoose: noop,
     onRecordAgain: noop,
-    onDeleteAll: noop,
   },
   customPresets: [],
   onApplyPreset: noop,
@@ -98,12 +97,11 @@ describe('ScriptScreen', () => {
     expect(at(7, 0)).not.toContain('Continue from');
   });
 
-  it('offers Prepare voice until every line is recorded, and never blocks Start', () => {
-    const show = (studio: Partial<StudioState>, voicesSettled = false): string =>
+  it('offers Prepare voice, and starts only once every line is recorded', () => {
+    const show = (studio: Partial<StudioState>): string =>
       renderToStaticMarkup(
         <ScriptScreen
           {...baseProps}
-          voicesSettled={voicesSettled}
           studio={{ ...noStudio, voiceName: 'My voice', total: 3, ...studio }}
         />,
       );
@@ -111,20 +109,22 @@ describe('ScriptScreen', () => {
     expect(show({ missing: 3 })).toContain('My voice has not read this script yet');
     const some = show({ missing: 1 });
     expect(some).toContain('1 line still to record');
-    expect(some).not.toMatch(/btn-start"[^>]*disabled/);
-    expect(show({ missing: 2, job: { done: 1, total: 3, startedAt: 0, lineStartedAt: 0 } })).toContain('Recording line 2 of 3');
-    const ready = show({ missing: 0 }, true);
+    expect(some).toMatch(/btn-start"[^>]*disabled/);
+    expect(show({ missing: 0, checking: true })).toMatch(/btn-start"[^>]*disabled/);
+    expect(show({ missing: 2, job: { done: 1, total: 3, firstDoneAt: 0, lineStartedAt: 0 } })).toContain('Recording line 2 of 3');
+    const ready = show({ missing: 0 });
     expect(ready).not.toContain('Prepare voice');
     expect(ready).toContain('My voice · ready');
-    // Recorded lines need no computer voice at all.
     expect(ready).not.toMatch(/btn-start"[^>]*disabled/);
   });
 
   it('says how long the recording takes, and when it is far too slow', () => {
     const at = (done: number, lineStartedAt: number, now: number) =>
-      jobNote({ done, total: 32, startedAt: 0, lineStartedAt }, now);
+      jobNote({ done, total: 32, firstDoneAt: done === 0 ? null : 1_000, lineStartedAt }, now, true);
     expect(at(0, 0, 10_000)).toContain('first line is slower');
     expect(at(0, 0, 60_000)).toContain('without the graphics card');
+    // 60 s of downloading before the first line says nothing about the rest.
+    expect(jobNote({ done: 3, total: 5, firstDoneAt: 60_000, lineStartedAt: 62_000 }, 62_000, false)).toContain('2s left');
     expect(at(2, 8_000, 9_000)).toContain('left');
     expect(at(2, 240_000, 241_000)).toContain('very slow');
   });
@@ -220,38 +220,18 @@ describe('SettingsSheet', () => {
 });
 
 describe('VoicePicker', () => {
-  const voice = (name: string, lang: string, localService: boolean) => ({
-    voiceId: name,
-    name,
-    lang,
-    localService,
-    label: name,
-  });
-
-  it('shortens system voice names', () => {
-    expect(shortVoiceName('Microsoft Hazel - English (United Kingdom)')).toBe('Hazel');
-    expect(shortVoiceName('Microsoft Ryan Online (Natural) - English (United Kingdom)')).toBe('Ryan (Natural)');
-    expect(shortVoiceName('Google UK English Female')).toBe('UK English Female');
-    expect(shortVoiceName('Samantha')).toBe('Samantha');
-  });
-
-  it('lists voices for the device language, on-device first, and labels online ones', () => {
-    const html = renderToStaticMarkup(
-      <VoicePicker
-        voices={[
-          voice('Google UK English Male', 'en-GB', false),
-          voice('Microsoft Hazel - English', 'en-GB', true),
-          voice('Google Deutsch', 'de-DE', false),
-        ]}
-        selected={undefined}
-        language="en-GB"
-        disabled={false}
-        onChoose={noop}
-      />,
+  const show = (toDownload: number | null): string =>
+    renderToStaticMarkup(
+      <VoicePicker selected={DEFAULT_VOICE_ID} toDownload={toDownload} note={null} onChoose={noop} />,
     );
-    expect(html.indexOf('Hazel')).toBeLessThan(html.indexOf('UK English Male'));
-    expect(html).not.toContain('Deutsch');
-    expect(html).toContain('Show all 3 voices');
-    expect(html).toContain('Online voices send your script text');
+
+  it('marks the chosen voice, and only that one', () => {
+    expect(show(null).match(/aria-pressed="true"/g)).toHaveLength(1);
+    expect(show(null)).toMatch(/aria-pressed="true".*?Emma/);
+  });
+
+  it('says how large the first download is, until it is done', () => {
+    expect(show(330)).toContain('about 330 MB');
+    expect(show(null)).not.toContain('MB');
   });
 });

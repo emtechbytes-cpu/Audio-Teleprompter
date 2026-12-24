@@ -97,6 +97,9 @@ describe('the bar above Start', () => {
     connection: 'unknown',
     trouble: null,
     voiceName: 'Ada',
+    fromStudio: true,
+    toDownload: null,
+    download: null,
     total: 5,
     missing: 0,
     job: null,
@@ -114,12 +117,22 @@ describe('the bar above Start', () => {
     expect(bar({ total: 0 }, { onSendToPhone: noop })).toBe('');
   });
 
-  it('never offers to record on the phone', () => {
+  it('never offers to record a VoiceStudio voice on the phone', () => {
     const html = bar({ missing: 2 }, { away: true, onPocketMode: noop });
     expect(html).toContain('2 lines have no');
     expect(html).toContain('on your computer');
     expect(html).not.toContain('<button');
     expect(bar({ missing: 2 })).toContain('Prepare voice');
+  });
+
+  it('records the built-in voices anywhere, and says what the first use downloads', () => {
+    const html = bar({ missing: 2, fromStudio: false, toDownload: 100 }, { away: true });
+    expect(html).toContain('Prepare voice</button>');
+    expect(html).toContain('about 100 MB');
+    const job = { done: 0, total: 2, firstDoneAt: null, lineStartedAt: 0 };
+    const busy = bar({ missing: 2, fromStudio: false, job, download: { loaded: 40e6, total: 100e6 } });
+    expect(busy).toContain('Downloading the voice');
+    expect(busy).toContain('40 of 100 MB');
   });
 
   it('says nothing until it knows which lines are recorded', () => {

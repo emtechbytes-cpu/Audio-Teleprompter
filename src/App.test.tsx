@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import App from './App';
 
 // Rendered in the node environment, where window is absent: the screen must
-// still render, and must say plainly that this browser cannot speak.
+// still render.
 describe('App (script screen)', () => {
   const html = renderToStaticMarkup(<App />);
 
@@ -32,8 +32,9 @@ describe('App (script screen)', () => {
     expect(html).toMatch(/Start<\/button>/);
   });
 
-  it('says what to do when the browser cannot speak', () => {
-    expect(html).toContain('This browser cannot speak.');
+  it('names the built-in voice, and offers no browser voice', () => {
+    expect(html).toContain('Emma');
+    expect(html).not.toContain('Automatic voice');
   });
 
   it('shows no take-log or flash UI until it is used', () => {

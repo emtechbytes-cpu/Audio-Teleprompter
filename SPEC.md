@@ -43,7 +43,7 @@ The script screen offers four modes, each a small patch over the settings below.
 | Play each sentence | 1 time | 1 to 10 |
 | Play each paragraph | 1 time | 1 to 10 |
 | Play each chapter | 1 time | 1 to 10 |
-| Voice | best on-device match for the device language | available voices, and VoiceStudio voices |
+| Voice | Emma (Kokoro) | eight Kokoro voices, and VoiceStudio voices |
 | Speed | 1.0 | 0.5 to 2.0 |
 | Countdown | 3 s | 0 to 10 s |
 | How it checks (Follow my voice) | Listen for me to finish | Listen for me to finish, Check my words |
@@ -57,7 +57,9 @@ The script screen offers four modes, each a small patch over the settings below.
 
 The six settings from "How it checks" down apply only when Gap type is Follow my voice. "Check my words" uses on-device Whisper (Transformers.js): the recogniser runs inside the browser tab, the first use downloads the model once (about 80 MB for the default size, cached by the browser), and after that it works offline. Nothing is recorded and audio never leaves the device.
 
-VoiceStudio voices come from a separate program on the same computer (`http://127.0.0.1:3900`). They are never generated during a session. Prepare voice records every speech item the engine can ask for with the current settings (in Cue me, both the cue and the whole unit), at normal speed, one at a time. Each recording has its silence trimmed and its loudness evened, is rejected if it holds no speech or is implausibly short, and is kept in IndexedDB under voice + exact text. Speed is applied at playback. An item without a recording is read by the computer voice; Start is never blocked. The app contacts VoiceStudio only after the user asks for something that needs it.
+Kokoro voices (`onnx-community/Kokoro-82M-v1.0-ONNX`, through `kokoro-js`) are made in a Web Worker in this browser, on any device. WebGPU uses the fp32 file (330 MB); without it, and on touch devices, the q8 file runs on the processor (100 MB). fp16 is not used: it gave NaN samples on WebGPU. If the graphics card fails or gives silence, the worker changes to the processor and remembers that. The download starts only when the user presses Prepare voice, never from tapping a voice. The worker is closed when a session starts, so it does not compete with the word checker. A stored voice that no longer exists (the browser voices were removed) is treated as Emma.
+
+VoiceStudio voices come from a separate program on the same computer (`http://127.0.0.1:3900`). They are never generated during a session. For both kinds, Prepare voice records every speech item the engine can ask for with the current settings (in Cue me, both the cue and the whole unit), at normal speed, one at a time. Each recording has its silence trimmed and its loudness evened, is rejected if it holds no speech or is implausibly short, and is kept in IndexedDB under voice + exact text. Speed is applied at playback. Start is disabled until every item is recorded. The app contacts VoiceStudio only after the user asks for something that needs it.
 
 Kept per device, not per script: Keep the screen awake, Sound cues, and Spoken commands. Sound cues are never played while the microphone is listening.
 
@@ -65,11 +67,9 @@ Spoken commands ("repeat that", "go back", "skip this line", "pause") work only 
 
 Optional, not a playback setting: Take log (default Off) and the sync beep speaker (default output). See section 11.
 
-Some browser voices are online services that receive the text. Default to an on-device voice. Label the others "Online: sends your text to the voice provider" and use one only if the user picks it.
-
 ## 5. Splitting into speech items
 - Echo with unit = Phrase: each phrase is a speech item. Sentences at or under the longest-phrase limit are a single phrase.
-- All other cases: each sentence is one speech item. Only sentences over 30 words are split, using the same rules with a limit of 30, because browser voices can cut off long text.
+- All other cases: each sentence is one speech item. Only sentences over 30 words are split, using the same rules with a limit of 30, to keep recordings short.
 
 Splitting rules for a sentence over the limit:
 1. Split after , ; : and dashes when followed by a space. Never split inside a number such as 1,000.
@@ -190,26 +190,24 @@ Example B: the example settings except unit = Sentence and Play each paragraph =
     chapter pause 3.00
 
 ## 9. Architecture
-- Vite, React, TypeScript in strict mode, Vitest. Runs entirely in the browser: no backend, accounts or analytics. Scripts stay on the device unless the user chooses an online voice.
+- Vite, React, TypeScript in strict mode, Vitest. Runs entirely in the browser: no backend, accounts or analytics. Scripts stay on the device.
 - The parser and playback engine are plain TypeScript with no React or browser imports.
 - The engine receives a Speaker (makes sound), a Clock (time and timers) and a Listener (the microphone, for Follow my voice), so tests can use fakes and the voice and recogniser can be replaced later.
-- `studioSpeaker.ts` implements Speaker over the recordings and hands everything else to the browser voice, so the engine does not know which is speaking.
-- The word highlight comes from the browser's word events, with an estimate when a voice sends none. It is display only and never affects timing.
+- `studioSpeaker.ts` implements Speaker over the recordings. The engine does not know which voice made them.
+- The word highlight spreads the words evenly over each recording. It is display only and never affects timing.
 - The wrap-up (time, tricky lines) is a passive observer of snapshots. "Practise these lines" runs a separate session and does not change the script's saved place.
 - The take log (section 11) is a passive observer of published snapshots. It never calls into the engine, so it cannot change playback. With the log off, no recorder, AudioContext, beep or flash exists. Its recorder is plain TypeScript with an injected clock; the sync beep and CSV download are the only browser parts.
 - Keep dependencies few. Ask before adding a large one.
 
 ## 10. Known platform problems
 Handle these and test on real devices:
-- Browser voices load late, may change, and may be missing entirely.
+- Chrome refuses to put one very large file in its cache (325 MB fails, 200 MB works), so `modelCache.ts` stores the voice model in 64 MB parts.
+- The service worker may delete only its own old caches. The models live in others.
 - Speech must be started by a tap or key press.
-- Online browser voices send text away and fail offline (see section 4).
 - A speech "end" event can fail to arrive, or arrive late from speech that was cancelled.
-- Chrome's speech can get stuck: every line "ends" at once and nothing is heard. A line that ends sooner than 10 ms per letter was not spoken. It is tried once more, then playback stops in the error state with a plain message. It must never count as spoken.
-- The browser's own speech pause and resume are unreliable. Do not use them; cancel and replay.
 - Bluetooth earbuds can sleep during silence and clip the first syllable afterwards.
 - Screen wake lock, offline use and installing need HTTPS (localhost is exempt). A phone opening http://<computer's IP> will not have them.
-- Locked-screen playback and earbud buttons are not reliable with browser voices. Only Pocket mode (section 12), which plays recordings, offers them.
+- Locked-screen playback and earbud buttons are offered only in Pocket mode (section 12).
 - On iPhones a locked page's timers and Web Audio stop, but one playing audio element carries on. A Home Screen app that is paused for more than a few seconds may not be resumable from the lock screen (WebKit bug 243258), so Pocket mode never really pauses. Registering seek actions replaces next/previous on the lock screen with 10-second skips.
 - The microphone needs HTTPS on phones, like screen wake lock (localhost is exempt). A phone opening http://<computer's IP> cannot use Follow my voice.
 - A Bluetooth headset microphone usually lowers the sound quality the user hears. Let the user choose the microphone and warn them.
@@ -267,5 +265,5 @@ Send to phone:
 
 - `phone-link.ts` is a Vite plugin for the dev server. The app's own page on localhost puts a script with its recordings in `.phone-link/`. A second server on 127.0.0.1:5210 gives the phone the built app and those scripts. It only answers GET, and only for localhost or this computer's Tailscale name. Share it with `tailscale serve`, never with `funnel`.
 - The phone asks for new scripts only while the script screen is visible and no session is running. A script keeps its id, so sending it again replaces it; a version edited on the phone is kept as a copy.
-- On the phone nothing is recorded and VoiceStudio is never contacted. Lines without a recording are read by the phone's own voice in the normal prompter.
+- On the phone VoiceStudio is never contacted, so its missing lines must be sent again from the computer. Kokoro lines can be recorded there.
 - The phone's app opens from its saved copy when the computer does not answer within 2.5 s.

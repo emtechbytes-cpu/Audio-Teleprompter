@@ -9,6 +9,7 @@ import type { PrepareDeps } from './prepare';
 import { StudioError, isStudioVoice, listStudioVoices, recordLine } from './studioApi';
 import { createStudioSpeaker } from './studioSpeaker';
 import { tidyWav, writeWav } from './wav';
+import { DEFAULT_VOICE_ID } from './kokoroVoices';
 import { WordTracker } from './wordTracker';
 
 const RATE = 24000;
@@ -205,7 +206,7 @@ describe('preparing lines', () => {
 describe('studio speaker', () => {
   const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
-  function harness(clips: Record<string, Clip>, hasBackup = true) {
+  function harness(clips: Record<string, Clip>) {
     const audio = {
       play: vi.fn(async () => undefined),
       pause: vi.fn(),
@@ -214,11 +215,9 @@ describe('studio speaker', () => {
       onerror: null as null | (() => void),
       playbackRate: 1,
     };
-    const backup = { speak: vi.fn(() => ({ cancel: vi.fn() })) };
     const seen: unknown[] = [];
     const log: string[] = [];
     const speaker = createStudioSpeaker({
-      backup: () => (hasBackup ? backup : null),
       load: async (key) => clips[key],
       audio: audio as unknown as HTMLAudioElement,
       makeUrl: () => 'blob:x',
@@ -231,7 +230,7 @@ describe('studio speaker', () => {
         onEnd: () => log.push('end'),
         onError: (e) => log.push(e.message),
       });
-    return { audio, backup, seen, log, speak };
+    return { audio, seen, log, speak, speaker };
   }
   const clip: Clip = { blob: new Blob([]), ms: 3000, savedAt: 0 };
 
@@ -250,20 +249,32 @@ describe('studio speaker', () => {
     ]);
   });
 
-  it('uses the computer voice for a missing line and for other voices', async () => {
+  it('plays the default voice for a script that names a removed browser voice', async () => {
+    const h = harness({ [clipKey(DEFAULT_VOICE_ID, 'Hi.')]: clip });
+    h.speak('Hi.', 'Microsoft Hazel - English (United Kingdom)');
+    await tick();
+    h.audio.onplaying?.();
+    h.audio.onended?.();
+    h.speak('Hi.', undefined);
+    await tick();
+    h.audio.onplaying?.();
+    expect(h.log).toEqual(['start', 'freed', 'end', 'start']);
+  });
+
+  it('stops and says so when a line has no recording', async () => {
     const h = harness({});
     h.speak('Hi.', VOICE);
     await tick();
-    expect(h.backup.speak).toHaveBeenLastCalledWith('Hi.', { voiceId: undefined, speed: 1 }, expect.anything());
-    h.speak('Hi.', 'Hazel');
-    expect(h.backup.speak).toHaveBeenLastCalledWith('Hi.', { voiceId: 'Hazel', speed: 1 }, expect.anything());
+    expect(h.log).toEqual([expect.stringContaining('no recording')]);
+    expect(h.audio.play).not.toHaveBeenCalled();
   });
 
-  it('says so when there is neither a recording nor a voice', async () => {
-    const h = harness({}, false);
-    h.speak('Hi.', VOICE);
+  it('unlocks sound without reporting anything', async () => {
+    const h = harness({});
+    h.speaker.unlock();
     await tick();
-    expect(h.log[0]).toContain('no recording');
+    expect(h.audio.play).toHaveBeenCalledOnce();
+    expect(h.seen).toEqual([]);
   });
 
   it('is silent after cancel, even while the recording is loading', async () => {
@@ -283,7 +294,7 @@ describe('studio speaker', () => {
 describe('word highlight for recordings', () => {
   it('spreads the words over the exact length', () => {
     const tracker = new WordTracker();
-    tracker.start('one two three four', 1, 0, 4000);
+    tracker.start('one two three four', 0, 4000);
     expect(tracker.current(0)).toBe(0);
     expect(tracker.current(2100)).toBe(2);
     expect(tracker.current(9000)).toBe(3);

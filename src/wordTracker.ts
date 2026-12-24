@@ -1,16 +1,10 @@
 /**
- * Which word is the voice on? Most on-device voices report each word as they
- * reach it; some never do. The tracker uses real reports when they come and
- * otherwise estimates from the speaking rate, so the highlight always moves.
- * Display only: nothing here affects playback.
+ * Which word is the voice on? Recordings do not say when each word is spoken,
+ * so the words are spread over the exact length of the recording. Display
+ * only: nothing here affects playback.
  */
 import { countWords, normalizeLineEndings } from './parser';
 import { heardFlags, normalizeWords } from './wordMatch';
-
-/** Average pace used only when a voice reports nothing. */
-const FALLBACK_MS_PER_CHAR = 62;
-/** How long to wait for the first report before estimating. */
-const REPORT_WAIT_MS = 700;
 
 export interface Token {
   text: string;
@@ -38,27 +32,18 @@ function wordIndexAt(text: string, charIndex: number): number {
 export class WordTracker {
   private text = '';
   private startedAt = 0;
-  private speed = 1;
-  /** Exact length of a recording; null for a live voice. */
-  private durationMs: number | null = null;
-  private reported: number | null = null;
+  private durationMs = 1;
   private active = false;
   private lastWord = -1;
   private lastWordAt = 0;
 
-  start(text: string, speed: number, now: number, durationMs?: number): void {
+  start(text: string, now: number, durationMs: number): void {
     this.text = text;
-    this.durationMs = durationMs ?? null;
-    this.speed = Math.max(0.1, speed);
+    this.durationMs = Math.max(1, durationMs);
     this.startedAt = now;
-    this.reported = null;
     this.active = true;
     this.lastWord = -1;
     this.lastWordAt = now;
-  }
-
-  report(charIndex: number): void {
-    if (this.active) this.reported = charIndex;
   }
 
   end(): void {
@@ -68,21 +53,12 @@ export class WordTracker {
   /** Index of the word being spoken now, within this item; null when silent. */
   current(now: number): number | null {
     if (!this.active) return null;
-    if (this.reported !== null && (this.reported > 0 || now - this.startedAt < REPORT_WAIT_MS)) {
-      return wordIndexAt(this.text, this.reported);
-    }
-    const elapsed = now - this.startedAt;
-    const char = Math.floor(
-      this.durationMs === null
-        ? (elapsed * this.speed) / FALLBACK_MS_PER_CHAR
-        : (elapsed / Math.max(1, this.durationMs)) * this.text.length,
-    );
+    const char = Math.floor(((now - this.startedAt) / this.durationMs) * this.text.length);
     return wordIndexAt(this.text, Math.min(char, Math.max(0, this.text.length - 1)));
   }
 
   /**
-   * 0 to 1, for the signal strip: jumps on each new word and falls away. The
-   * browser does not let a page measure its own speech output, so the strip
+   * 0 to 1, for the signal strip: jumps on each new word and falls away. It
    * shows the rhythm of the words, not their loudness.
    */
   energy(now: number): number {

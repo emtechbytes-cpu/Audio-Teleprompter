@@ -20,7 +20,6 @@ import { heardTokens, tokenise } from './wordTracker';
 import { estimateChaptersMs, formatDurationMs } from './estimate';
 import type { SessionSummary } from './sessionStats';
 import { VOICE_COMMAND_HELP } from './voiceCommands';
-import { modeOf } from './modes';
 import { Slider } from './controls';
 import FitLine from './FitLine';
 import SignalStrip from './SignalStrip';
@@ -527,18 +526,6 @@ export default function PrompterScreen(props: PrompterScreenProps) {
             format={(v) => `${v.toFixed(1)}×`}
             onChange={(speed) => onSettingsChange({ speed })}
           />
-          {modeOf(settings) === 'cue' && (
-            <Slider
-              id="prompter-cue-words"
-              label="Cue length"
-              value={settings.cueWords}
-              min={1}
-              max={8}
-              step={1}
-              format={(v) => `${v} ${v === 1 ? 'word' : 'words'}`}
-              onChange={(cueWords) => onSettingsChange({ cueWords })}
-            />
-          )}
           {settings.mode === 'shadow' ? null : settings.gapType === 'match' ? (
             <>
               <Slider

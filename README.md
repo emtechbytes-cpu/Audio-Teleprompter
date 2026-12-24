@@ -8,19 +8,19 @@ Local-first by design:
 
 - Your scripts live in your browser's storage on this device. Nothing is
   uploaded, there is no account, and there is no analytics.
-- Speech uses the voices already installed on your device.
+- The voice is Kokoro, a natural text-to-speech model that runs **on this device**.
 - "Follow my voice" (optional) listens through the microphone and runs a
   Whisper speech-recognition model **on this device**. Audio never leaves it.
 
 ## Status
 
-Working app, used locally. **Not published online yet** — see *Going online* below.
+Working app. Published at https://emtechbytes-cpu.github.io/Audio-Teleprompter/ from the
+`main` branch: every push to `main` updates it.
 
 ## Requirements
 
 - Node.js 20 or newer (developed on Node 24).
-- A browser with the Web Speech API: Chrome, Edge or Safari. Firefox has
-  partial support (no on-device voice list, speech may be cloud-based).
+- A current browser. Chrome or Edge can use the graphics card for the voice.
 
 ## Run it locally
 
@@ -141,7 +141,7 @@ Four ways to work, one tap each:
 
 Two kinds of voice:
 
-- **The computer's own voices**, ready at once.
+- **Kokoro voices**, British and American, made in the browser. See *The voices* below.
 - **VoiceStudio voices**, including your own cloned voice, recorded before you
   film. See *Use a VoiceStudio voice* below.
 
@@ -153,8 +153,7 @@ While you film:
 - Repeat, back, next, redo and jump by button, key or presentation clicker.
 - Optional sound cues, and spoken commands ("repeat that", "go back", "skip
   this line", "pause") when *Follow my voice* is checking your words.
-- If the browser skips a line without speaking it, the app tries again, then
-  stops and says so. It never runs through the script in silence.
+- Every line is recorded before you start, so nothing is generated while you film.
 - Optional take log with a sync beep, good/bad marks and CSV export.
 
 Before and after:
@@ -173,6 +172,24 @@ Before and after:
   the screen awake, and pauses cleanly if a call interrupts.
 - **Updates** — offered, never forced, and never during a session.
 
+## The voices
+
+1. Choose a voice under *Voice and all settings*.
+2. Press **Prepare voice**. Every line is recorded once and kept in this
+   browser. After an edit, only the changed lines are recorded.
+3. Press **Start**. It stays off until every line is recorded.
+
+- **First use downloads the voice, once.** About 330 MB on a computer with a
+  usable graphics card, about 100 MB otherwise (phones always use the small one).
+  After that it works offline.
+- **Speed.** Measured on the developer's PC: under 1 second a line on the graphics
+  card. On the processor, about 1.5 times as long as the line takes to say.
+- The browser's own stock voices were removed. A script that still names one uses
+  Emma until you choose another voice.
+- **Licences.** Kokoro and `kokoro-js` are Apache-2.0. Pronunciation comes from
+  `phonemizer`, which contains eSpeak NG. The package says Apache-2.0, but eSpeak
+  NG itself is GPL-3.0. Get this checked before selling a closed-source app.
+
 ## Use a VoiceStudio voice
 
 [VoiceStudio](https://github.com/debpalash/VoiceStudio) is a separate, free
@@ -185,8 +202,6 @@ program for this computer. Everything stays on the computer.
    browser. After an edit, only the changed lines are recorded.
 4. Film. VoiceStudio can be closed. Changing the reading speed needs no new
    recording. In *Lines*, *Record again* asks for a different reading of a line.
-
-A line that has not been recorded is read by the computer voice.
 
 **If VoiceStudio does not allow the page:** it only answers addresses on its
 list. Put this in `%USERPROFILE%\.config\omnivoice\env` (one line, ending with the
@@ -213,9 +228,7 @@ OMNIVOICE_ALLOWED_ORIGINS=http://localhost:3901,http://127.0.0.1:3901,tauri://lo
 
 ## Does "Follow my voice" work offline?
 
-- **Everything except word checking** works offline when your device has on-device voices
-  (most Android devices and recent iOS/macOS do). Some system voices are
-  cloud-based and need a connection.
+- **Everything except word checking** works offline once the voice is downloaded.
 - **Follow my voice** with *I say the right words* downloads the Whisper model from Hugging Face on first
   use — that first use needs internet. Afterwards the model is cached by the
   browser, so it should work offline; this was not verified end-to-end offline
@@ -223,6 +236,8 @@ OMNIVOICE_ALLOWED_ORIGINS=http://localhost:3901,http://127.0.0.1:3901,tauri://lo
 
 ## Known limitations / not yet tested
 
+- Preparing a Kokoro voice on a real iPhone or Android phone has not been tried. It
+  may be slow or run out of memory. *Send to phone* avoids it.
 - Sub-path hosting (e.g. `user.github.io/repo/`) is designed for but was only
   verified at a server root on localhost.
 - Pocket mode on a real, locked iPhone with real earbuds has not been tried by
@@ -232,9 +247,6 @@ OMNIVOICE_ALLOWED_ORIGINS=http://localhost:3901,http://127.0.0.1:3901,tauri://lo
   the developer testing here used a desktop Chromium build.
 - Spoken commands and word checking are unit-tested, but have not been tried
   with a real voice in this version.
-- Chrome's speech can get stuck and stop speaking on every page. The app
-  detects this and says so. In testing it cleared by itself after a few
-  minutes; closing Chrome completely and reopening it is worth trying.
 - Bluetooth earbud first-word clipping could not be tested here.
 - The production build warns about chunks >500 kB (the on-demand Whisper
   runtime); it loads only when you first turn on word checking.

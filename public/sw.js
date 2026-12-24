@@ -9,12 +9,12 @@
  *  3. Navigations are network-first, so a returning visitor self-heals to
  *     the newest shell; assets are cache-first with background refresh.
  *
- * Cross-origin requests (the Whisper model on the Hugging Face CDN) are left
- * alone: they are large, versioned by the library, and not needed for the
- * offline prompter, which uses the browser's own voices.
+ * Cross-origin requests (the voice and Whisper models on the Hugging Face
+ * CDN) are left alone: they are large, and the app keeps them itself.
  */
 
-const SHELL_CACHE = 'audio-teleprompter-shell-v3';
+const SHELL_PREFIX = 'audio-teleprompter-shell-';
+const SHELL_CACHE = SHELL_PREFIX + 'v4';
 /* The phone loads the app from the user's computer. With that computer off,
  * a request can hang for a minute, so a saved copy is shown after this long. */
 const WAIT_FOR_NETWORK_MS = 2500;
@@ -60,10 +60,12 @@ self.addEventListener('install', (event) => {
 });
 
 self.addEventListener('activate', (event) => {
+  // Only old copies of the app: the voice and speech models live in caches of
+  // their own, and are far too large to download again after every update.
   event.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((key) => key !== SHELL_CACHE).map((key) => caches.delete(key))))
+      .then((keys) => Promise.all(keys.filter((key) => key.startsWith(SHELL_PREFIX) && key !== SHELL_CACHE).map((key) => caches.delete(key))))
       .then(() => self.clients.claim()),
   );
 });

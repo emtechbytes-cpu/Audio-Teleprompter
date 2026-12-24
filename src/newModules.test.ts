@@ -84,26 +84,13 @@ describe('lines', () => {
 });
 
 describe('word tracker', () => {
-  it('follows the positions the voice reports', () => {
+  it('is silent before the start and after the end', () => {
     const t = new WordTracker();
     expect(t.current(0)).toBeNull();
-    t.start('Today I tested three tools,', 1, 0);
-    t.report(0);
+    t.start('Today I tested three tools,', 0, 2000);
     expect(t.current(10)).toBe(0);
-    t.report(6);
-    expect(t.current(200)).toBe(1);
-    t.report(8);
-    expect(t.current(300)).toBe(2);
     t.end();
     expect(t.current(400)).toBeNull();
-  });
-
-  it('estimates when the voice reports nothing, and never runs past the end', () => {
-    const t = new WordTracker();
-    t.start('one two three four', 1, 0);
-    expect(t.current(0)).toBe(0);
-    expect(t.current(400)).toBeGreaterThan(0);
-    expect(t.current(60000)).toBe(3);
   });
 
   it('marks heard words, including repeats and numbers', () => {

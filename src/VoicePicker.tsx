@@ -1,83 +1,48 @@
 /** Choose a voice by ear: tapping one selects it and plays a sample. */
-import { useState } from 'react';
-import type { BrowserVoiceInfo } from './browserSpeaker';
+import { KOKORO_VOICES } from './kokoroVoices';
 import Icon from './icons';
 
-/** "Microsoft Hazel - English (United Kingdom)" -> "Hazel". */
-export function shortVoiceName(name: string): string {
-  const short = name
-    .replace(/^(Microsoft|Google|Apple)\s+/i, '')
-    .replace(/\s+-\s+.*$/, '')
-    .replace(/\s+Online\b/i, '')
-    .trim();
-  return short === '' ? name : short;
-}
-
-function languageName(tag: string): string {
-  try {
-    return new Intl.DisplayNames(['en'], { type: 'language' }).of(tag.replace('_', '-')) ?? tag;
-  } catch {
-    return tag;
-  }
-}
-
 export default function VoicePicker({
-  voices,
   selected,
-  language,
-  disabled,
+  toDownload,
+  note,
   onChoose,
 }: {
-  voices: BrowserVoiceInfo[];
-  selected: string | undefined;
-  /** Device language; other languages stay behind "Show all". */
-  language: string;
-  disabled: boolean;
-  /** undefined = let the app pick the best voice on this device. */
-  onChoose(voiceId: string | undefined): void;
+  selected: string;
+  /** Megabytes still to download, or null when the voices are here. */
+  toDownload: number | null;
+  /** What the sample is doing, e.g. "Recording…". */
+  note: string | null;
+  onChoose(voiceId: string): void;
 }) {
-  const [all, setAll] = useState(false);
-  const family = language.split('-')[0].toLowerCase();
-  const near = voices.filter(
-    (v) => v.lang.toLowerCase().startsWith(family) || v.voiceId === selected,
-  );
-  const shown = (all || near.length === 0 ? voices : near)
-    .slice()
-    .sort((a, b) => Number(b.localService) - Number(a.localService));
-
-  const row = (id: string | undefined, name: string, detail: string, online: boolean) => (
-    <li key={id ?? 'default'}>
-      <button
-        type="button"
-        className="voice-row"
-        aria-pressed={selected === id}
-        disabled={disabled}
-        onClick={() => onChoose(id)}
-      >
-        <Icon name={selected === id ? 'check' : 'play'} size={18} />
-        <span className="voice-name">{name}</span>
-        <span className="voice-detail">
-          {detail}
-          {online && ' · Online'}
-        </span>
-      </button>
-    </li>
-  );
-
   return (
     <div className="field">
       <ul className="voice-list">
-        {row(undefined, 'Automatic', 'Best voice on this device', false)}
-        {shown.map((v) => row(v.voiceId, shortVoiceName(v.name), languageName(v.lang), !v.localService))}
+        {KOKORO_VOICES.map((v) => (
+          <li key={v.voiceId}>
+            <button
+              type="button"
+              className="voice-row"
+              aria-pressed={selected === v.voiceId}
+              onClick={() => onChoose(v.voiceId)}
+            >
+              <Icon name={selected === v.voiceId ? 'check' : 'play'} size={18} />
+              <span className="voice-name">{v.name}</span>
+              <span className="voice-detail">{v.detail}</span>
+            </button>
+          </li>
+        ))}
       </ul>
-      {near.length > 0 && voices.length > near.length && (
-        <button type="button" className="link-btn" onClick={() => setAll((v) => !v)}>
-          {all ? 'Show fewer' : `Show all ${voices.length} voices`}
-        </button>
+      {note !== null && (
+        <p className="hint" role="status">
+          {note}
+        </p>
       )}
-      {shown.some((v) => !v.localService) && (
-        <p className="hint">Online voices send your script text to the voice provider.</p>
-      )}
+      <p className="hint">
+        {toDownload === null
+          ? 'These voices are made on this device. Your script is not sent anywhere.'
+          : `These voices are made on this device. The first use downloads about ${toDownload} MB, once. Your script is not sent anywhere.`}
+      </p>
     </div>
   );
 }

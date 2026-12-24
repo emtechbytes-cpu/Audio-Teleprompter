@@ -34,6 +34,7 @@ export function HelpScreen({ onBack }: { onBack(): void }) {
             Run this app on a different device from the camera. On one phone, the camera app often
             stops the voice or takes the microphone.
           </li>
+          <li>Press Prepare voice. It records every line, and downloads the voice the first time.</li>
           <li>Press Start, and look at the lens. Say each line after you hear it.</li>
         </ol>
       </section>
@@ -112,12 +113,11 @@ export function HelpScreen({ onBack }: { onBack(): void }) {
         <h2>Your scripts</h2>
         <p>
           Scripts, settings and your place are saved on this device only. There is no account and
-          nothing is uploaded, unless you pick an online voice, which sends the text to its provider.
+          nothing is uploaded.
           Use Export in My scripts to keep a copy or move to another device.
         </p>
         <p>
-          After the first visit the app opens without internet, as long as you use a voice that is on
-          your device.
+          Once a script is prepared, the app opens and plays it without internet.
         </p>
       </section>
 

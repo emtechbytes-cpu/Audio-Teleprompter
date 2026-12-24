@@ -5,8 +5,8 @@
  * - Echo with unit = Phrase: each phrase is a speech item. Sentences at or
  *   under the longest-phrase limit are a single phrase.
  * - All other cases: each sentence is one speech item. Only sentences over
- *   30 words are split, using the same rules with a limit of 30, because
- *   browser voices can cut off long text.
+ *   30 words are split, using the same rules with a limit of 30, to keep
+ *   recordings short.
  *
  * Splitting rules for a sentence over the limit (SPEC section 5):
  * 1. Split after , ; : and dashes when followed by a space. Never split

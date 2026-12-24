@@ -82,7 +82,7 @@ export async function prepareLine(
     }
     attempt += 1;
     if (attempt === 2) {
-      throw new StudioError('failed', `VoiceStudio returned no speech for “${text}”.`);
+      throw new StudioError('failed', `The voice returned no speech for “${text}”.`);
     }
     // The same request can give the same bad result; ask for another reading.
     seed = attempt;

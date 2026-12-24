@@ -2,7 +2,7 @@
  * Beeps and the "keep earbuds awake" tone.
  *
  * Both go through the Web Audio API rather than the speech queue: a constant
- * tone spoken through speechSynthesis would collide with the voice, and the
+ * tone spoken through the voice's audio element would collide with the voice, and the
  * engine must not know about either. Beeps and the tone come out of the same
  * audio output as the voice because the operating system mixes both streams.
  *

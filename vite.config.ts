@@ -7,4 +7,6 @@ export default defineConfig({
   // a sub-path (GitHub Pages project sites) without a rebuild.
   base: './',
   plugins: [react(), phoneLink()],
+  // The voice worker loads parts of itself on demand.
+  worker: { format: 'es' },
 });

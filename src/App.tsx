@@ -9,13 +9,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { parseScript } from './parser';
 import type { Chapter } from './parser';
 import { DEFAULT_SETTINGS, PlaybackEngine } from './engine';
-import type { Clock, EngineSnapshot, PlaybackSettings, Speaker } from './engine';
+import type { Clock, EngineSnapshot, PlaybackSettings } from './engine';
 import { isBluetoothMic } from './browserListener';
 import { openMicCapture } from './micCapture';
 import { WhisperListener } from './whisperListener';
 import type { Transcriber, WhisperDeps, WhisperDevice } from './whisperListener';
-import { createBrowserSpeaker } from './browserSpeaker';
-import type { BrowserSpeaker, BrowserVoiceInfo, SpeechProgress } from './browserSpeaker';
 import { createTonePlayer } from './tone';
 import type { TonePlayer } from './tone';
 import { clampSettings } from './clamp';
@@ -45,6 +43,8 @@ import { readPreferences, writePreferences } from './preferences';
 import { textsToPrepare } from './prepare';
 import { StudioError, isStudioVoice } from './studioApi';
 import { createStudioSpeaker } from './studioSpeaker';
+import type { SpeechProgress, StudioSpeaker } from './studioSpeaker';
+import { resolveVoiceId } from './kokoroVoices';
 import { useStudioVoice } from './useStudioVoice';
 import PocketScreen from './PocketScreen';
 import { buildPocketTrack } from './pocketTrack';
@@ -157,21 +157,11 @@ const CLOCK: Clock = {
   clearTimeout: (id) => window.clearTimeout(id),
 };
 
-const ONLINE_VOICE_QUESTION =
-  'Only online voices are available on this device.\n\n' +
-  'An online voice sends your script text to the voice provider over the network.\n\n' +
-  'Use an online voice?';
-
 const PREVIEW_TEXT = 'This is how your script will sound.';
-const NO_VOICES_TEXT =
-  'No speech voices are available in this browser. Add or enable a voice in your device or browser speech settings, then reload this page.';
-const NO_SPEECH_TEXT =
-  'This browser cannot speak. Try Chrome, Edge or Safari, or check your browser speech settings.';
+const NOT_PREPARED_TEXT = 'Some lines have no recording yet. Press Prepare voice first.';
+const NOT_DOWNLOADED_TEXT = 'The voice is not on this device yet. Press Prepare voice to download it.';
 const EMPTY_SCRIPT_TEXT =
   'There is nothing to play. The script is empty or holds only [bracket] directions. Add some words, then press Start.';
-const SPEECH_NOT_READY_TEXT =
-  'Speech is not ready in this browser yet. Wait a moment, then press Start again.';
-
 function errorText(e: unknown): string {
   if (e instanceof Error && e.message !== '') return e.message;
   if (typeof e === 'string' && e !== '') return e;
@@ -301,8 +291,6 @@ export default function App() {
   const [, setWordTick] = useState(0);
   const [snapshot, setSnapshot] = useState<EngineSnapshot | null>(null);
   const [hasSession, setHasSession] = useState(false);
-  const [voices, setVoices] = useState<BrowserVoiceInfo[]>([]);
-  const [voicesSettled, setVoicesSettled] = useState(false);
   const [voicePreviewError, setVoicePreviewError] = useState<string | null>(null);
   const [startError, setStartError] = useState<string | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -331,7 +319,6 @@ export default function App() {
   const [logEntries, setLogEntries] = useState<TakeEntry[] | null>(null);
   const [currentTakeMark, setCurrentTakeMark] = useState<TakeMark>('');
 
-  const speakerRef = useRef<BrowserSpeaker | null>(null);
   const engineRef = useRef<PlaybackEngine | null>(null);
   const unsubscribeRef = useRef<(() => void) | null>(null);
   const toneRef = useRef<TonePlayer | null>(null);
@@ -357,16 +344,16 @@ export default function App() {
 
   const lines = useMemo(() => buildLines(chapters, settings), [chapters, settings]);
 
-  // --- VoiceStudio: recorded lines ------------------------------------------
+  // --- the voice: recorded lines ---------------------------------------------
 
+  const voiceId = resolveVoiceId(settings.voiceId);
   const scriptTexts = useMemo(
-    () => (isStudioVoice(settings.voiceId) ? textsToPrepare(parseScript(scriptText), settings) : []),
+    () => textsToPrepare(parseScript(scriptText), settings),
     [scriptText, settings],
   );
-  const studio = useStudioVoice(settings.voiceId, scriptTexts);
-  const studioReady = studio.state.voiceName !== null && studio.state.missing === 0;
+  const studio = useStudioVoice(voiceId, scriptTexts);
   const [hearNote, setHearNote] = useState<string | null>(null);
-  const studioSpeakerRef = useRef<Speaker | null>(null);
+  const studioSpeakerRef = useRef<StudioSpeaker | null>(null);
 
   // --- the phone --------------------------------------------------------------
 
@@ -387,25 +374,19 @@ export default function App() {
     };
   }, []);
 
-  const speechSupported =
-    typeof window !== 'undefined' && typeof window.speechSynthesis !== 'undefined';
-
-  // --- browser speaker + voice list ---------------------------------------
+  // --- playing recordings --------------------------------------------------
 
   const trackProgress = useCallback((event: SpeechProgress): void => {
     const tracker = trackerRef.current;
     if (event.type === 'start') {
-      tracker.start(event.text, event.speed, Date.now(), event.durationMs);
-    } else if (event.type === 'word') tracker.report(event.charIndex);
-    else tracker.end();
+      tracker.start(event.text, Date.now(), event.durationMs);
+    } else tracker.end();
     setWordTick((n) => n + 1);
   }, []);
 
-  /** Plays recordings when a VoiceStudio voice is chosen, else the browser. */
-  const getSpeaker = (): Speaker => {
+  const getSpeaker = (): StudioSpeaker => {
     if (studioSpeakerRef.current === null) {
       studioSpeakerRef.current = createStudioSpeaker({
-        backup: () => speakerRef.current,
         load: (key) => studio.store.get(key),
         audio: new Audio(),
         makeUrl: (blob) => URL.createObjectURL(blob),
@@ -415,35 +396,6 @@ export default function App() {
     }
     return studioSpeakerRef.current;
   };
-
-  useEffect(() => {
-    if (!speechSupported) return;
-    const speaker = createBrowserSpeaker({
-      synth: window.speechSynthesis,
-      makeUtterance: (text) => new SpeechSynthesisUtterance(text),
-      deviceLanguage: navigator.language || 'en',
-      askUseOnlineVoice: () => window.confirm(ONLINE_VOICE_QUESTION),
-      setTimeout: (fn, ms) => window.setTimeout(fn, ms),
-      clearTimeout: (id) => window.clearTimeout(id),
-      now: () => performance.now(),
-    });
-    speakerRef.current = speaker;
-    const offVoices = speaker.onVoicesChanged(() => {
-      setVoices(speaker.getVoices());
-      setVoicesSettled(true);
-    });
-    const offProgress = speaker.onProgress(trackProgress);
-    setVoices(speaker.getVoices());
-    // Some browsers load voices late and never fire the event; settle anyway.
-    const settle = window.setTimeout(() => setVoicesSettled(true), 2500);
-    return () => {
-      offVoices();
-      offProgress();
-      window.clearTimeout(settle);
-      speaker.dispose();
-      speakerRef.current = null;
-    };
-  }, [speechSupported, trackProgress]);
 
   // --- session lifecycle ----------------------------------------------------
 
@@ -844,24 +796,19 @@ export default function App() {
     setVoicePreviewError(null);
     previewRef.current?.cancel();
     previewRef.current = null;
-    if (!speechSupported && !studioReady) {
-      setStartError(NO_SPEECH_TEXT);
-      return;
-    }
     const parsed = parseScript(practiceLines?.join('\n\n') ?? scriptText);
     if (!parsed.some((c) => c.hasSpeech)) {
       setStartError(EMPTY_SCRIPT_TEXT);
       return;
     }
-    if (voicesSettled && voices.length === 0 && !studioReady) {
-      setStartError(NO_VOICES_TEXT);
-      return;
-    }
-    if (speakerRef.current === null && !studioReady) {
-      setStartError(SPEECH_NOT_READY_TEXT);
+    if (studio.state.missing > 0) {
+      setStartError(NOT_PREPARED_TEXT);
       return;
     }
     const speaker = getSpeaker();
+    speaker.unlock();
+    // Every line is recorded; leave the graphics card to the word checker.
+    studio.release();
     // Prompt 4 fix: Stop closes the microphone so nothing keeps listening.
     // When starting in Follow my voice, reopen the same microphone (asking
     // for permission on first use or after a reload) and wait until it is
@@ -1047,6 +994,7 @@ export default function App() {
     setStartError(null);
     disposeSession();
     discardTakeLog();
+    studio.release();
     listenerRef.current?.close();
     setMicStatus('off');
     toneRef.current?.dispose();
@@ -1058,10 +1006,9 @@ export default function App() {
 
   const makePocketTrack = async (): ReturnType<typeof buildPocketTrack> => {
     const parsed = parseScript(scriptText);
-    const { voiceId } = settings;
     const clips = new Map<string, Clip>();
-    for (const text of voiceId === undefined ? [] : textsToPrepare(parsed, settings)) {
-      const clip = await studio.store.get(clipKey(voiceId ?? '', text));
+    for (const text of textsToPrepare(parsed, settings)) {
+      const clip = await studio.store.get(clipKey(voiceId, text));
       if (clip !== undefined) clips.set(text, clip);
     }
     return buildPocketTrack(
@@ -1089,9 +1036,9 @@ export default function App() {
     if (script === null) return Promise.reject(new Error('Save this script first.'));
     const { id, name, text } = script;
     return sendToPhone(
-      { id, name, text, settings },
+      { id, name, text, settings: { ...settings, voiceId } },
       scriptTexts,
-      studio.state.voiceName ?? '',
+      studio.state.voiceName,
       studio.store,
     );
   };
@@ -1161,7 +1108,10 @@ export default function App() {
   };
 
   const handleApplyPreset = (preset: Preset): void => {
-    updateSettings(preset.settings);
+    // A setup saved with a browser voice, which no longer exists, keeps the
+    // voice that is chosen now.
+    const { voiceId: saved, ...rest } = preset.settings;
+    updateSettings(saved !== undefined && resolveVoiceId(saved) === saved ? preset.settings : rest);
   };
 
   /** Returns an error message (e.g. a duplicate name), or null on success. */
@@ -1189,7 +1139,7 @@ export default function App() {
   };
 
   /** Speak something now, outside a session: a line, or a voice sample. */
-  const hear = (pieces: string[], voiceId: string | undefined, redo = false): void => {
+  const hear = (pieces: string[], voiceId: string, redo = false): void => {
     previewRef.current?.cancel();
     setVoicePreviewError(null);
     setHearNote(null);
@@ -1214,14 +1164,16 @@ export default function App() {
         },
       );
     };
-    if (!isStudioVoice(voiceId) || AWAY) {
+    getSpeaker().unlock();
+    // The phone cannot reach VoiceStudio: it plays what it was sent.
+    if (AWAY && isStudioVoice(voiceId)) {
       speakFrom(0);
       return;
     }
     // A recorded line plays at once; the note only shows when one is made.
     const slow = window.setTimeout(() => {
       if (!abort.signal.aborted) {
-        setHearNote('VoiceStudio is recording this. The first one can take a minute.');
+        setHearNote('Recording this. The first one takes longer while the voice loads.');
       }
     }, 300);
     studio
@@ -1243,10 +1195,21 @@ export default function App() {
       });
   };
 
-  const handleChooseVoice = (voiceId: string | undefined): void => {
-    updateSettings({ voiceId });
-    // The phone has no recording of the sample sentence.
-    if (!(AWAY && isStudioVoice(voiceId))) hear([PREVIEW_TEXT], voiceId);
+  const handleChooseVoice = (chosen: string): void => {
+    updateSettings({ voiceId: chosen });
+    // A sample must not start a large download, and the phone has no recording
+    // of the sample sentence in a VoiceStudio voice.
+    if (isStudioVoice(chosen) ? AWAY : studio.state.toDownload !== null) return;
+    hear([PREVIEW_TEXT], chosen);
+  };
+
+  const handleHearLine = (pieces: string[]): void => {
+    if (studio.state.toDownload !== null) {
+      setStartError(NOT_DOWNLOADED_TEXT);
+      return;
+    }
+    setStartError(null);
+    hear(pieces, voiceId);
   };
 
   // --- Prompt 7: control handlers (used by both keys and buttons) ----------
@@ -1838,26 +1801,26 @@ export default function App() {
         onScriptTextChange={handleScriptTextChange}
         settings={settings}
         onSettingsChange={updateSettings}
-        voices={voices}
-        voicesSettled={voicesSettled}
-        speechSupported={speechSupported}
         startError={startError ?? (settingsOpen ? null : voicePreviewError)}
         storageProblemMessage={storageProblemMessage}
         hasPausedSession={hasPausedSession}
         lastPosition={activeScript?.lastPosition ?? null}
         onStart={(from) => void handleStart(from)}
         onResume={() => void handleResume()}
-        onHearLine={(pieces) => hear(pieces, settings.voiceId)}
+        onHearLine={handleHearLine}
         studio={studio.state}
         origin={PAGE_ORIGIN}
-        onPrepare={() => void studio.prepare()}
+        onPrepare={() => {
+          setStartError(null);
+          void studio.prepare();
+        }}
         onCancelPrepare={studio.cancel}
         away={AWAY}
         onSendToPhone={canReachPhone ? () => setPhoneOpen(true) : undefined}
-        onPocketMode={AWAY || (TOUCH_DEVICE && !canReachPhone) ? handlePocketMode : undefined}
+        onPocketMode={TOUCH_DEVICE && !canReachPhone ? handlePocketMode : undefined}
         phoneNote={phoneNote}
         safariTab={AWAY && SAFARI_TAB}
-        onRecordLineAgain={(pieces) => hear(pieces, settings.voiceId, true)}
+        onRecordLineAgain={(pieces) => hear(pieces, voiceId, true)}
         hearNote={hearNote}
         onOpenFile={(file) => void handleOpenFile(file)}
         onNewScript={handleNewScript}
@@ -1875,20 +1838,18 @@ export default function App() {
           onSettingsChange={updateSettings}
           preferences={preferences}
           onPreferencesChange={updatePreferences}
-          voices={voices}
-          language={navigator.language || 'en'}
-          speechSupported={speechSupported}
+          voiceId={voiceId}
+          voiceNote={hearNote}
+          onDeleteRecordings={() => void studio.deleteAll()}
           onChooseVoice={handleChooseVoice}
           voicePreviewError={voicePreviewError}
           studioVoices={{
             studio: studio.state,
             origin: PAGE_ORIGIN,
-            note: hearNote,
             away: AWAY,
             onConnect: () => void studio.connect(),
             onChoose: handleChooseVoice,
             onRecordAgain: () => void studio.prepare(true),
-            onDeleteAll: () => void studio.deleteAll(),
           }}
           customPresets={customPresets}
           onApplyPreset={handleApplyPreset}

@@ -1,19 +1,19 @@
 /**
- * Plays prepared recordings through the engine's Speaker interface. Any line
- * without a recording, and any other voice, goes to the browser's own voice.
- *
- * As in browserSpeaker.ts, no event is ever fired inside speak() itself, and
- * cancel() never fires one.
+ * Plays recorded lines through the engine's Speaker interface. No event is
+ * ever fired inside speak() itself, and cancel() never fires one.
  */
 import type { Speaker } from './engine';
-import type { SpeechProgress } from './browserSpeaker';
 import type { Clip } from './clipStore';
 import { clipKey } from './clipStore';
-import { isStudioVoice } from './studioApi';
+import { resolveVoiceId } from './kokoroVoices';
+import { writeWav } from './wav';
+
+/** For the word highlight. */
+export type SpeechProgress =
+  | { type: 'start'; text: string; speed: number; durationMs: number }
+  | { type: 'end' };
 
 export interface StudioSpeakerDeps {
-  /** The browser voice, or null when this browser has none. */
-  backup(): Speaker | null;
   load(key: string): Promise<Clip | undefined>;
   /** Reused for every line: browsers allow sound per element, after a tap. */
   audio: HTMLAudioElement;
@@ -22,18 +22,33 @@ export interface StudioSpeakerDeps {
   onProgress(event: SpeechProgress): void;
 }
 
-export function createStudioSpeaker(deps: StudioSpeakerDeps): Speaker {
+export interface StudioSpeaker extends Speaker {
+  /** Call inside a tap: iPhones then allow sound that starts later. */
+  unlock(): void;
+}
+
+const NOT_RECORDED =
+  'This line has no recording in the chosen voice. Press Stop, then Prepare voice.';
+
+export function createStudioSpeaker(deps: StudioSpeakerDeps): StudioSpeaker {
   const { audio } = deps;
   /** Which speak() call owns the audio element. */
   let owner = 0;
 
   return {
+    unlock() {
+      const url = deps.makeUrl(new Blob([writeWav(new Float32Array(240), 24000)], { type: 'audio/wav' }));
+      audio.onplaying = audio.onended = audio.onerror = null;
+      audio.src = url;
+      // Refused or replaced by a real line: that line reports its own trouble.
+      void audio.play().catch(() => undefined).finally(() => deps.freeUrl(url));
+    },
+
     speak(text, options, events) {
       const { voiceId, speed } = options;
       const mine = ++owner;
       let settled = false;
       let url: string | null = null;
-      let other: { cancel(): void } | null = null;
 
       const release = (): void => {
         if (url === null) return;
@@ -46,15 +61,6 @@ export function createStudioSpeaker(deps: StudioSpeakerDeps): Speaker {
         settled = true;
         release();
         events.onError(new Error(message));
-      };
-      const useBackup = (id: string | undefined): void => {
-        const backup = deps.backup();
-        if (backup === null) {
-          fail('This line has no recording, and this browser has no voice of its own.');
-          return;
-        }
-        settled = true;
-        other = backup.speak(text, { voiceId: id, speed }, events);
       };
       const play = (clip: Clip): void => {
         url = deps.makeUrl(clip.blob);
@@ -88,22 +94,17 @@ export function createStudioSpeaker(deps: StudioSpeakerDeps): Speaker {
         });
       };
 
-      if (!isStudioVoice(voiceId)) {
-        useBackup(voiceId);
-      } else {
-        void deps
-          .load(clipKey(voiceId, text))
-          .catch(() => undefined)
-          .then((clip) => {
-            if (settled) return;
-            if (clip === undefined) useBackup(undefined);
-            else play(clip);
-          });
-      }
+      void deps
+        .load(clipKey(resolveVoiceId(voiceId), text))
+        .catch(() => undefined)
+        .then((clip) => {
+          if (settled) return;
+          if (clip === undefined) fail(NOT_RECORDED);
+          else play(clip);
+        });
 
       return {
         cancel() {
-          other?.cancel();
           if (settled) return;
           settled = true;
           if (mine === owner) audio.pause();

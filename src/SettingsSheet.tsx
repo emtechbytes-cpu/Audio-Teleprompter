@@ -5,14 +5,13 @@
  */
 import type { PlaybackSettings } from './engine';
 import type { AudioOutputDevice } from './syncBeep';
-import type { BrowserVoiceInfo } from './browserSpeaker';
 import type { Preferences } from './preferences';
 import type { Preset } from './presets';
 import { Segmented, Slider, Stepper, Toggle } from './controls';
 import Sheet from './Sheet';
 import VoicePicker from './VoicePicker';
 import SetupsList from './SetupsList';
-import { StudioVoices } from './StudioPanel';
+import { SavedRecordings, StudioVoices } from './StudioPanel';
 import type { StudioVoicesProps } from './StudioPanel';
 
 export interface SettingsSheetProps {
@@ -20,10 +19,12 @@ export interface SettingsSheetProps {
   onSettingsChange(patch: Partial<PlaybackSettings>): void;
   preferences: Preferences;
   onPreferencesChange(patch: Partial<Preferences>): void;
-  voices: BrowserVoiceInfo[];
-  language: string;
-  speechSupported: boolean;
-  onChooseVoice(voiceId: string | undefined): void;
+  /** The voice in use; `settings` may still name one that no longer exists. */
+  voiceId: string;
+  onChooseVoice(voiceId: string): void;
+  /** What the voice sample is doing, or null. */
+  voiceNote: string | null;
+  onDeleteRecordings(): void;
   voicePreviewError: string | null;
   studioVoices: Omit<StudioVoicesProps, 'selected'>;
   customPresets: Preset[];
@@ -53,10 +54,9 @@ export default function SettingsSheet(props: SettingsSheetProps) {
       <section>
         <h3>Voice</h3>
         <VoicePicker
-          voices={props.voices}
-          selected={settings.voiceId}
-          language={props.language}
-          disabled={!props.speechSupported}
+          selected={props.voiceId}
+          toDownload={props.studioVoices.studio.toDownload}
+          note={props.voiceNote}
           onChoose={props.onChooseVoice}
         />
         {props.voicePreviewError !== null && (
@@ -64,7 +64,8 @@ export default function SettingsSheet(props: SettingsSheetProps) {
             {props.voicePreviewError}
           </p>
         )}
-        <StudioVoices {...props.studioVoices} selected={settings.voiceId} />
+        <StudioVoices {...props.studioVoices} selected={props.voiceId} />
+        <SavedRecordings saved={props.studioVoices.studio.saved} onDeleteAll={props.onDeleteRecordings} />
       </section>
 
       <section>
