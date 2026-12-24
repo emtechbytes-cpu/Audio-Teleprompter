@@ -1,6 +1,6 @@
 /**
  * SPEC section 4 ranges, and the clamp the interface applies on the way in.
- * Mirrors the /debug test page so both screens enforce the same limits; the
+ * Both screens enforce the same limits here; the
  * engine itself trusts its caller (Prompt 2 design).
  */
 import type { PlaybackSettings } from './engine';
@@ -17,6 +17,7 @@ export const RANGES: Partial<Record<keyof PlaybackSettings, [number, number]>> =
   paragraphPlays: [1, 10],
   chapterPlays: [1, 10],
   speed: [0.5, 2],
+  cueWords: [0, 8],
   countdown: [0, 10],
   // Prompt 4, "Follow my voice". The brief fixes the two quiet ranges
   // (0.4-3 s and 0.3-3 s); the replay timeouts are adjustable within

@@ -5,27 +5,27 @@
  * The engine itself is untouched (Prompt 2 rule: do not change engine
  * behaviour). Everything here is interface wiring around its public API.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { parseScript } from './parser';
 import type { Chapter } from './parser';
 import { DEFAULT_SETTINGS, PlaybackEngine } from './engine';
-import type { Clock, EngineSnapshot, PlaybackSettings } from './engine';
+import type { Clock, EngineSnapshot, PlaybackSettings, Speaker } from './engine';
 import { isBluetoothMic } from './browserListener';
 import { openMicCapture } from './micCapture';
 import { WhisperListener } from './whisperListener';
 import type { Transcriber, WhisperDeps, WhisperDevice } from './whisperListener';
 import { createBrowserSpeaker } from './browserSpeaker';
-import type { BrowserSpeaker, BrowserVoiceInfo } from './browserSpeaker';
+import type { BrowserSpeaker, BrowserVoiceInfo, SpeechProgress } from './browserSpeaker';
 import { createTonePlayer } from './tone';
 import type { TonePlayer } from './tone';
 import { clampSettings } from './clamp';
 import { isButtonLike, isTextField, shortcutAction } from './keyboard';
 import ScriptScreen from './ScriptScreen';
-import type { MicSetupState } from './ScriptScreen';
+import type { MicCheckResult, MicSetupState } from './MicPanel';
+import SettingsSheet from './SettingsSheet';
 import PrompterScreen from './PrompterScreen';
 import { HelpScreen } from './HelpContent';
 import LibraryPanel from './LibraryPanel';
-import ContinueDialog from './ContinueDialog';
 import type { Preset } from './presets';
 import type { StoredPosition, StoredScript } from './library';
 import { LibraryStore, createBrowserKeyValueStore } from './libraryStore';
@@ -35,6 +35,18 @@ import { shouldPauseOnHide } from './backgroundPause';
 import { applyWaitingUpdate, registerPwa, shouldOfferUpdate } from './pwa';
 import type { PwaRegistrationLike, PwaWorkerLike } from './pwa';
 import { timerFramePump } from './framePump';
+import { buildLines, lineIndexAt } from './lines';
+import { WordTracker } from './wordTracker';
+import { SessionStats } from './sessionStats';
+import type { SessionSummary } from './sessionStats';
+import { withVoiceCommands } from './voiceCommands';
+import type { VoiceCommand } from './voiceCommands';
+import { readPreferences, writePreferences } from './preferences';
+import { textsToPrepare } from './prepare';
+import { StudioError, isStudioVoice } from './studioApi';
+import { createStudioSpeaker } from './studioSpeaker';
+import { useStudioVoice } from './useStudioVoice';
+import type { Preferences } from './preferences';
 // Prompt 7: the optional take log. Off by default; nothing below runs while
 // it is off, so existing behaviour is unchanged.
 import { TakeLogPanel } from './TakeLogPanel';
@@ -120,14 +132,16 @@ async function resampleTo16k(samples: Float32Array, fromRate: number): Promise<F
   return rendered.getChannelData(0);
 }
 
-/** The example script, also used by the /debug test page. */
+/** What a new user finds in the editor: something worth pressing Start on. */
 export const EXAMPLE_SCRIPT = `# Intro
-Hi there. Today I tested three tools, and one of them surprised me.
+Hi there. This is your audio teleprompter.
+I say a line in your ear, and you say it to the camera.
 
-Let's start.
+[look at the lens]
+You never have to read a screen, so your eyes stay where they belong.
 
 # Outro
-Thanks for watching.`;
+Replace this with your own script, and press Start.`;
 
 const CLOCK: Clock = {
   now: () => Date.now(),
@@ -155,6 +169,9 @@ function errorText(e: unknown): string {
   if (typeof e === 'string' && e !== '') return e;
   return 'Speech could not be started.';
 }
+
+/** This page's address, for VoiceStudio's list of allowed pages. */
+const PAGE_ORIGIN = typeof window === 'undefined' ? '' : window.location.origin;
 
 /** Screens the container can show. 'help' is the in-app help page (Prompt 5). */
 type ScreenName = 'script' | 'prompter' | 'help';
@@ -260,7 +277,13 @@ export default function App() {
   const [settings, setSettings] = useState<PlaybackSettings>(() => ({
     ...(library.initial?.settings ?? DEFAULT_SETTINGS),
   }));
-  const [keepAwake, setKeepAwake] = useState(true);
+  const [preferences, setPreferences] = useState<Preferences>(() =>
+    readPreferences(browserTinyStore()),
+  );
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [summary, setSummary] = useState<SessionSummary | null>(null);
+  // Bumped on every spoken word so the highlight does not wait for the tick.
+  const [, setWordTick] = useState(0);
   const [snapshot, setSnapshot] = useState<EngineSnapshot | null>(null);
   const [hasSession, setHasSession] = useState(false);
   const [voices, setVoices] = useState<BrowserVoiceInfo[]>([]);
@@ -272,10 +295,6 @@ export default function App() {
   const [adjustOpen, setAdjustOpen] = useState(false);
   // Prompt 5 state: library panel, the continue offer, update banner, wake lock.
   const [libraryOpen, setLibraryOpen] = useState(false);
-  const [pendingContinue, setPendingContinue] = useState<{
-    scriptId: string;
-    position: StoredPosition;
-  } | null>(null);
   const [updateRegistration, setUpdateRegistration] =
     useState<PwaRegistrationLike | null>(null);
   const [updateDismissed, setUpdateDismissed] = useState(false);
@@ -313,13 +332,55 @@ export default function App() {
   const recorderRef = useRef<TakeRecorder | null>(null);
   const beepRef = useRef<SyncBeep | null>(null);
   const flashTimerRef = useRef<number | null>(null);
+  const trackerRef = useRef(new WordTracker());
+  const statsRef = useRef<SessionStats | null>(null);
+  /** True while practising a few lines: the script's saved place is left alone. */
+  const practiceRef = useRef(false);
+  const lastListenPhaseRef = useRef<string | null>(null);
   // Guards the async microphone reopen on Start from a double click.
   const micOpeningRef = useRef(false);
+
+  const lines = useMemo(() => buildLines(chapters, settings), [chapters, settings]);
+
+  // --- VoiceStudio: recorded lines ------------------------------------------
+
+  const scriptTexts = useMemo(
+    () => (isStudioVoice(settings.voiceId) ? textsToPrepare(parseScript(scriptText), settings) : []),
+    [scriptText, settings],
+  );
+  const studio = useStudioVoice(settings.voiceId, scriptTexts);
+  const studioReady = studio.state.voiceName !== null && studio.state.missing === 0;
+  const [hearNote, setHearNote] = useState<string | null>(null);
+  const studioSpeakerRef = useRef<Speaker | null>(null);
 
   const speechSupported =
     typeof window !== 'undefined' && typeof window.speechSynthesis !== 'undefined';
 
   // --- browser speaker + voice list ---------------------------------------
+
+  const trackProgress = useCallback((event: SpeechProgress): void => {
+    const tracker = trackerRef.current;
+    if (event.type === 'start') {
+      tracker.start(event.text, event.speed, Date.now(), event.durationMs);
+    } else if (event.type === 'word') tracker.report(event.charIndex);
+    else tracker.end();
+    setWordTick((n) => n + 1);
+  }, []);
+
+  /** Plays recordings when a VoiceStudio voice is chosen, else the browser. */
+  const getSpeaker = (): Speaker => {
+    if (studioSpeakerRef.current === null) {
+      studioSpeakerRef.current = createStudioSpeaker({
+        backup: () => speakerRef.current,
+        load: (key) => studio.store.get(key),
+        audio: new Audio(),
+        makeUrl: (blob) => URL.createObjectURL(blob),
+        freeUrl: (url) => URL.revokeObjectURL(url),
+        onProgress: trackProgress,
+      });
+    }
+    return studioSpeakerRef.current;
+  };
 
   useEffect(() => {
     if (!speechSupported) return;
@@ -330,22 +391,25 @@ export default function App() {
       askUseOnlineVoice: () => window.confirm(ONLINE_VOICE_QUESTION),
       setTimeout: (fn, ms) => window.setTimeout(fn, ms),
       clearTimeout: (id) => window.clearTimeout(id),
+      now: () => performance.now(),
     });
     speakerRef.current = speaker;
     const offVoices = speaker.onVoicesChanged(() => {
       setVoices(speaker.getVoices());
       setVoicesSettled(true);
     });
+    const offProgress = speaker.onProgress(trackProgress);
     setVoices(speaker.getVoices());
     // Some browsers load voices late and never fire the event; settle anyway.
     const settle = window.setTimeout(() => setVoicesSettled(true), 2500);
     return () => {
       offVoices();
+      offProgress();
       window.clearTimeout(settle);
       speaker.dispose();
       speakerRef.current = null;
     };
-  }, [speechSupported]);
+  }, [speechSupported, trackProgress]);
 
   // --- session lifecycle ----------------------------------------------------
 
@@ -357,6 +421,7 @@ export default function App() {
     pausedSinceRef.current = null;
     lastBeepSecondRef.current = null;
     lastStateRef.current = null;
+    practiceRef.current = false;
     toneRef.current?.stopHum();
     // Prompt 5: with the session gone the screen may sleep again.
     wakeLockRef.current?.release();
@@ -373,10 +438,8 @@ export default function App() {
   // Built lazily: constructing it touches nothing; only open() asks the
   // browser for permission, and that happens only when the user turns the
   // mode on (brief: ask for permission only when asked to).
-  // Part C: the last recognition delay (speech end -> words) is kept for the
-  // readout on the prompter screen, and the microphone's sample rate lets
-  // bursts be resampled to the 16 kHz the model expects.
-  const [lastLatency, setLastLatency] = useState<number | null>(null);
+  // The microphone's sample rate lets bursts be resampled to the 16 kHz the
+  // model expects.
   const micSampleRateRef = useRef(48000);
 
   const getListener = (): WhisperListener => {
@@ -395,7 +458,6 @@ export default function App() {
         loadTranscriber: (modelId, device) => loadWhisper(modelId, device),
         resample16k: (samples, fromRate) => resampleTo16k(samples, fromRate),
         sampleRate: () => micSampleRateRef.current,
-        reportLatency: (ms) => setLastLatency(ms),
       };
       const fresh = new WhisperListener(deps);
       // Keep the recogniser in step with the setting; updateSettings() keeps
@@ -410,8 +472,8 @@ export default function App() {
   const [micMessage, setMicMessage] = useState<string | null>(null);
   const [micDevices, setMicDevices] = useState<MicSetupState['devices']>([]);
   const [micDeviceId, setMicDeviceId] = useState<string | null>(null);
-  const [micCheckRunning, setMicCheckRunning] = useState(false);
-  const [micCheckResult, setMicCheckResult] = useState<string | null>(null);
+  const [micCheckStep, setMicCheckStep] = useState<string | null>(null);
+  const [micCheckResults, setMicCheckResults] = useState<MicCheckResult[]>([]);
 
   const micFail = (e: unknown): void => {
     setMicStatus('refused');
@@ -478,47 +540,37 @@ export default function App() {
     }
   };
 
-  const handleMicCheck = async (check: 'noise' | 'level' | 'echo'): Promise<void> => {
+  /** One guided test: the room, then echo, then the user's own voice. */
+  const handleMicCheck = async (): Promise<void> => {
     const listener = getListener();
-    setMicCheckRunning(true);
-    setMicCheckResult(null);
+    const results: MicCheckResult[] = [];
+    const add = (ok: boolean, text: string): void => {
+      results.push({ ok, text });
+      setMicCheckResults([...results]);
+    };
+    setMicCheckResults([]);
     try {
-      if (check === 'noise') {
-        const avg = await listener.measureRoomNoise();
-        setMicCheckResult(
-          avg < 0.02
-            ? 'The room is very quiet — good.'
-            : avg > 0.25
-              ? 'There is a lot of background noise. Move closer to the microphone, or quieten the fan or traffic.'
-              : 'Room noise is moderate. Speak up a little if the app misses you.',
-        );
-      } else if (check === 'level') {
-        const peak = await listener.measurePeak(4000);
-        setMicCheckResult(
-          peak < 0.08
-            ? 'That was too quiet — the app may not hear you. Speak up, or move closer to the microphone.'
-            : peak > 0.95
-              ? 'That was very loud — fine, but watch for clipping.'
-              : 'Good level — the app should hear you from where you stand.',
-        );
-      } else {
-        // Echo check: play a short beep and see whether the microphone hears
-        // the app's own voice. If it does, the user needs an earpiece.
-        const noise = await listener.measureRoomNoise();
-        ensureTone().beep();
-        const peak = await listener.measurePeak(1200);
-        setMicCheckResult(
-          peak > noise * 3 + 0.05
-            ? 'The microphone hears the app voice — use an earpiece so it does not hear itself.'
-            : 'No echo — the microphone does not hear the app voice.',
-        );
-      }
+      setMicCheckStep('Stay quiet for a second.');
+      const noise = await listener.measureRoomNoise();
+      if (noise > 0.25) add(false, 'The room is noisy. Move closer to the microphone, or turn off the fan.');
+      else add(true, 'The room is quiet enough.');
+
+      // If the microphone hears the app's own beep, it would hear the voice
+      // too and mistake it for the user.
+      setMicCheckStep('Listening for my own beep.');
+      ensureTone().beep();
+      const echo = await listener.measurePeak(1200);
+      if (echo > noise * 3 + 0.05) add(false, 'The microphone hears the app. Use an earpiece.');
+      else add(true, 'The microphone does not hear the app.');
+
+      setMicCheckStep('Now say one line.');
+      const peak = await listener.measurePeak(4000);
+      if (peak < 0.08) add(false, 'You were too quiet. Speak up, or move closer to the microphone.');
+      else add(true, 'It hears you well from there.');
     } catch {
-      setMicCheckResult(
-        'The check could not run. Close other apps using the microphone and try again.',
-      );
+      add(false, 'The test could not run. Close other apps using the microphone and try again.');
     } finally {
-      setMicCheckRunning(false);
+      setMicCheckStep(null);
     }
   };
 
@@ -527,8 +579,8 @@ export default function App() {
     message: micMessage,
     devices: micDevices,
     selectedDeviceId: micDeviceId,
-    checkRunning: micCheckRunning,
-    checkResult: micCheckResult,
+    checkStep: micCheckStep,
+    checkResults: micCheckResults,
   };
 
   /**
@@ -538,9 +590,7 @@ export default function App() {
   const handleUseTimedGap = (): void => {
     listenerRef.current?.close();
     setMicStatus('off');
-    const clamped = clampSettings({ gapType: 'match' });
-    setSettings((prev) => ({ ...prev, ...clamped }));
-    engineRef.current?.setSettings(clamped);
+    updateSettings({ gapType: 'match' });
     engineRef.current?.resume();
   };
 
@@ -745,29 +795,39 @@ export default function App() {
     writeBeepDeviceId(browserTinyStore(), deviceId);
   };
 
-  const handleStart = async (resumePosition?: StoredPosition | null): Promise<void> => {
+  const updatePreferences = (patch: Partial<Preferences>): void => {
+    const next = { ...preferences, ...patch };
+    setPreferences(next);
+    writePreferences(browserTinyStore(), next);
+  };
+
+  /** Start the script, from a place in it, or a short practice of some lines. */
+  const handleStart = async (
+    resumePosition?: StoredPosition | null,
+    practiceLines?: string[],
+  ): Promise<void> => {
     setStartError(null);
     setVoicePreviewError(null);
     previewRef.current?.cancel();
     previewRef.current = null;
-    if (!speechSupported) {
+    if (!speechSupported && !studioReady) {
       setStartError(NO_SPEECH_TEXT);
       return;
     }
-    const parsed = parseScript(scriptText);
+    const parsed = parseScript(practiceLines?.join('\n\n') ?? scriptText);
     if (!parsed.some((c) => c.hasSpeech)) {
       setStartError(EMPTY_SCRIPT_TEXT);
       return;
     }
-    if (voicesSettled && voices.length === 0) {
+    if (voicesSettled && voices.length === 0 && !studioReady) {
       setStartError(NO_VOICES_TEXT);
       return;
     }
-    const speaker = speakerRef.current;
-    if (speaker === null) {
+    if (speakerRef.current === null && !studioReady) {
       setStartError(SPEECH_NOT_READY_TEXT);
       return;
     }
+    const speaker = getSpeaker();
     // Prompt 4 fix: Stop closes the microphone so nothing keeps listening.
     // When starting in Follow my voice, reopen the same microphone (asking
     // for permission on first use or after a reload) and wait until it is
@@ -786,7 +846,14 @@ export default function App() {
     // Prompt 4: the listener is passed whether or not the microphone is
     // open; an unopened one reports an error and the engine pauses and
     // offers a timed gap (it never switches silently).
-    const engine = new PlaybackEngine(parsed, speaker, CLOCK, settings, getListener());
+    const listener = withVoiceCommands(getListener(), {
+      enabled: () => latestRef.current.voiceCommands,
+      onCommand: (command) => latestRef.current.onCommand(command),
+    });
+    const engine = new PlaybackEngine(parsed, speaker, CLOCK, settings, listener);
+    practiceRef.current = practiceLines !== undefined;
+    statsRef.current = new SessionStats();
+    setSummary(null);
     engineRef.current = engine;
     unsubscribeRef.current = engine.subscribe(setSnapshot);
     setChapters(parsed);
@@ -915,12 +982,8 @@ export default function App() {
 
   // --- Prompt 5: library handlers ---------------------------------------------
 
-  /**
-   * Loads a script into the editor. With offerContinue set, a script that
-   * has a saved position asks "Continue or Start over" instead of quietly
-   * jumping somewhere.
-   */
-  const loadScript = (script: StoredScript, offerContinue: boolean): void => {
+  /** Loads a script into the editor. */
+  const loadScript = (script: StoredScript): void => {
     previewRef.current?.cancel();
     previewRef.current = null;
     disposeSession();
@@ -930,18 +993,33 @@ export default function App() {
     setChapters(parseScript(script.text));
     setSettings({ ...script.settings });
     lastSavedPositionRef.current = null;
-    if (offerContinue && script.lastPosition !== null) {
-      setPendingContinue({ scriptId: script.id, position: script.lastPosition });
-    } else {
-      setPendingContinue(null);
-    }
     setLibraryOpen(false);
     setScreen('script');
   };
 
   const handleOpenScript = (id: string): void => {
     const script = store.getScript(id);
-    if (script !== null) loadScript(script, true);
+    if (script !== null) loadScript(script);
+  };
+
+  const handleNewScript = (): void => {
+    loadScript(store.createScript('Untitled script'));
+  };
+
+  /** A dropped or picked text file becomes a new script; nothing is replaced. */
+  const handleOpenFile = async (file: File): Promise<void> => {
+    setStartError(null);
+    if (file.size > 2_000_000) {
+      setStartError('That file is too large to be a script. Use a plain text file under 2 MB.');
+      return;
+    }
+    const text = await file.text().catch(() => null);
+    if (text === null || text.includes('\u0000')) {
+      setStartError('That file is not plain text. Save it as .txt, or copy and paste the script.');
+      return;
+    }
+    const name = file.name.replace(/\.[^.]+$/, '') || 'Untitled script';
+    loadScript(store.createScript(name, text));
   };
 
   /** The active script was deleted elsewhere; keep the editor pointing at something. */
@@ -963,7 +1041,6 @@ export default function App() {
       setSettings({ ...newest.settings });
     }
     lastSavedPositionRef.current = null;
-    setPendingContinue(null);
   };
 
   const handleScriptTextChange = (text: string): void => {
@@ -985,21 +1062,6 @@ export default function App() {
     store.deleteCustomPreset(id);
   };
 
-  const handleContinue = (): void => {
-    const pending = pendingContinue;
-    setPendingContinue(null);
-    if (pending === null) return;
-    void handleStart(pending.position);
-  };
-
-  const handleStartOver = (): void => {
-    const pending = pendingContinue;
-    setPendingContinue(null);
-    if (pending === null) return;
-    // Drop the saved spot; Start on the script screen then plays from the top.
-    store.updateScript(pending.scriptId, { lastPosition: null });
-  };
-
   const handleApplyUpdate = (): void => {
     const registration = updateRegistration;
     if (registration === null) return;
@@ -1014,20 +1076,64 @@ export default function App() {
     window.setTimeout(reload, 2000);
   };
 
-  const previewVoice = (voiceId: string | undefined): void => {
-    const speaker = speakerRef.current;
-    if (speaker === null) return;
+  /** Speak something now, outside a session: a line, or a voice sample. */
+  const hear = (pieces: string[], voiceId: string | undefined, redo = false): void => {
     previewRef.current?.cancel();
     setVoicePreviewError(null);
-    previewRef.current = speaker.speak(
-      PREVIEW_TEXT,
-      { voiceId, speed: settings.speed },
-      {
-        onStart: () => undefined,
-        onEnd: () => undefined,
-        onError: (e) => setVoicePreviewError(errorText(e)),
+    setHearNote(null);
+    const abort = new AbortController();
+    let speaking: { cancel(): void } | null = null;
+    previewRef.current = {
+      cancel: () => {
+        abort.abort();
+        speaking?.cancel();
+        setHearNote(null);
       },
-    );
+    };
+    const speakFrom = (index: number): void => {
+      if (abort.signal.aborted || index >= pieces.length) return;
+      speaking = getSpeaker().speak(
+        pieces[index],
+        { voiceId, speed: settings.speed },
+        {
+          onStart: () => undefined,
+          onEnd: () => speakFrom(index + 1),
+          onError: (e) => setVoicePreviewError(errorText(e)),
+        },
+      );
+    };
+    if (!isStudioVoice(voiceId)) {
+      speakFrom(0);
+      return;
+    }
+    // A recorded line plays at once; the note only shows when one is made.
+    const slow = window.setTimeout(() => {
+      if (!abort.signal.aborted) {
+        setHearNote('VoiceStudio is recording this. The first one can take a minute.');
+      }
+    }, 300);
+    studio
+      .ensure(pieces, voiceId, redo, abort.signal)
+      .then(
+        () => speakFrom(0),
+        (error: unknown) => {
+          if (abort.signal.aborted) return;
+          setVoicePreviewError(
+            error instanceof StudioError && error.problem === 'closed'
+              ? 'VoiceStudio is not open. Open it, wait until it is ready, then try again.'
+              : errorText(error),
+          );
+        },
+      )
+      .finally(() => {
+        window.clearTimeout(slow);
+        if (!abort.signal.aborted) setHearNote(null);
+      });
+  };
+
+  const handleChooseVoice = (voiceId: string | undefined): void => {
+    updateSettings({ voiceId });
+    hear([PREVIEW_TEXT], voiceId);
   };
 
   // --- Prompt 7: control handlers (used by both keys and buttons) ----------
@@ -1039,6 +1145,7 @@ export default function App() {
 
   const handleRepeat = (): void => {
     noteAction('repeat');
+    statsRef.current?.noteRepeat();
     engineRef.current?.repeat();
   };
 
@@ -1077,6 +1184,7 @@ export default function App() {
       state === 'countdown' ||
       state === 'speaking' ||
       state === 'gap' ||
+      state === 'listening' ||
       state === 'boundaryPause'
     ) {
       engine.pause();
@@ -1085,6 +1193,9 @@ export default function App() {
     } else if (state === 'finished') {
       // Play again is a fresh run: log it from its own sync beep.
       if (takeLogEnabled) startTakeLogSession();
+      statsRef.current = new SessionStats();
+      setSummary(null);
+      void wakeLockRef.current?.acquire();
       engine.play();
     } else if (state === 'error') {
       void resumeFromPause();
@@ -1093,95 +1204,117 @@ export default function App() {
 
   // --- keyboard shortcuts (prompter screen only) ----------------------------
 
+  const handleSpokenCommand = (command: VoiceCommand): void => {
+    if (command === 'repeat') handleRepeat();
+    else if (command === 'back') handleBack();
+    else if (command === 'next') engineRef.current?.next();
+    else engineRef.current?.pause();
+  };
+
+  const handleKeyDown = (event: KeyboardEvent): void => {
+    if (isTextField(event.target)) return;
+    // Prompt 7: the take-log panel is modal; playback shortcuts wait until
+    // it is closed (Escape closes it).
+    if (logEntries !== null) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setLogEntries(null);
+      }
+      return;
+    }
+    // Prompt 4: while the engine is listening, Page Down means Accept.
+    const listeningNow = engineRef.current?.getSnapshot().state === 'listening';
+    const action = shortcutAction(event.key, listeningNow === true);
+    if (action === null) return;
+    // Prompt 7: G/B only exist while the take log is on; with it off they
+    // behave exactly as before (no shortcut at all).
+    if ((action === 'markGood' || action === 'markBad') && !takeLogEnabled) return;
+    // A focused button activates with Space or Enter on its own; firing
+    // the shortcut too would press it twice.
+    if ((event.key === ' ' || event.key === 'Enter') && isButtonLike(event.target)) return;
+    event.preventDefault();
+    switch (action) {
+      case 'pauseResume':
+        togglePause();
+        break;
+      case 'back':
+        handleBack();
+        break;
+      case 'next':
+        engineRef.current?.next();
+        break;
+      case 'accept':
+        handleAccept();
+        break;
+      case 'repeat':
+        handleRepeat();
+        break;
+      case 'redoParagraph':
+        handleRedoParagraph();
+        break;
+      case 'redoChapter':
+        handleRedoChapter();
+        break;
+      case 'markGood':
+        markTake('good');
+        break;
+      case 'markBad':
+        markTake('bad');
+        break;
+      case 'help':
+        setHelpOpen((v) => !v);
+        break;
+      case 'escape': {
+        if (helpOpen) {
+          setHelpOpen(false);
+          break;
+        }
+        if (chaptersOpen) {
+          setChaptersOpen(false);
+          break;
+        }
+        if (adjustOpen) {
+          setAdjustOpen(false);
+          break;
+        }
+        const engine = engineRef.current;
+        if (engine !== null) {
+          const state = engine.getSnapshot().state;
+          if (
+            state === 'countdown' ||
+            state === 'speaking' ||
+            state === 'gap' ||
+            state === 'listening' ||
+            state === 'boundaryPause'
+          ) {
+            engine.pause();
+          }
+        }
+        setScreen('script');
+        break;
+      }
+    }
+  };
+
+  // Long-lived callbacks (key listener, spoken commands) go through this ref,
+  // so they always act with the current settings and never a stale copy.
+  const latestRef = useRef({
+    onKeyDown: handleKeyDown,
+    onCommand: handleSpokenCommand,
+    voiceCommands: preferences.voiceCommands,
+  });
+  latestRef.current = {
+    onKeyDown: handleKeyDown,
+    onCommand: handleSpokenCommand,
+    voiceCommands: preferences.voiceCommands,
+  };
+
   useEffect(() => {
     if (screen !== 'prompter') return;
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (isTextField(event.target)) return;
-      // Prompt 7: the take-log panel is modal; playback shortcuts wait until
-      // it is closed (Escape closes it).
-      if (logEntries !== null) {
-        if (event.key === 'Escape') {
-          event.preventDefault();
-          setLogEntries(null);
-        }
-        return;
-      }
-      // Prompt 4: while the engine is listening, Page Down means Accept.
-      const listeningNow = engineRef.current?.getSnapshot().state === 'listening';
-      const action = shortcutAction(event.key, listeningNow === true);
-      if (action === null) return;
-      // Prompt 7: G/B only exist while the take log is on; with it off they
-      // behave exactly as before (no shortcut at all).
-      if ((action === 'markGood' || action === 'markBad') && !takeLogEnabled) return;
-      // A focused button activates with Space or Enter on its own; firing
-      // the shortcut too would press it twice.
-      if ((event.key === ' ' || event.key === 'Enter') && isButtonLike(event.target)) return;
-      event.preventDefault();
-      switch (action) {
-        case 'pauseResume':
-          togglePause();
-          break;
-        case 'back':
-          handleBack();
-          break;
-        case 'next':
-          engineRef.current?.next();
-          break;
-        case 'accept':
-          handleAccept();
-          break;
-        case 'repeat':
-          handleRepeat();
-          break;
-        case 'redoParagraph':
-          handleRedoParagraph();
-          break;
-        case 'redoChapter':
-          handleRedoChapter();
-          break;
-        case 'markGood':
-          markTake('good');
-          break;
-        case 'markBad':
-          markTake('bad');
-          break;
-        case 'help':
-          setHelpOpen((v) => !v);
-          break;
-        case 'escape': {
-          if (helpOpen) {
-            setHelpOpen(false);
-            break;
-          }
-          if (chaptersOpen) {
-            setChaptersOpen(false);
-            break;
-          }
-          if (adjustOpen) {
-            setAdjustOpen(false);
-            break;
-          }
-          const engine = engineRef.current;
-          if (engine !== null) {
-            const state = engine.getSnapshot().state;
-            if (
-              state === 'countdown' ||
-              state === 'speaking' ||
-              state === 'gap' ||
-              state === 'listening' ||
-              state === 'boundaryPause'
-            ) {
-              engine.pause();
-            }
-          }
-          setScreen('script');
-          break;
-        }
-      }
-    };
+    const onKeyDown = (event: KeyboardEvent): void => latestRef.current.onKeyDown(event);
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [screen, helpOpen, chaptersOpen, adjustOpen, takeLogEnabled, logEntries]);
+  }, [screen]);
 
   // --- countdown / gap bar / earbud tone ------------------------------------
   // getSnapshot() recomputes remaining time from the phase deadline, so a
@@ -1255,6 +1388,26 @@ export default function App() {
       return;
     }
     const state = snapshot.state;
+    const previousState = lastStateRef.current;
+
+    // Session statistics for the wrap-up.
+    const stats = statsRef.current;
+    if (stats !== null) {
+      const index = lineIndexAt(lines, snapshot.position, settings);
+      stats.observe(snapshot, index, lines[index], Date.now());
+      if (state === 'finished' && previousState !== 'finished') setSummary(stats.summary());
+    }
+
+    // Sound cues, for someone looking at the lens. No cue is ever played
+    // while the microphone is listening: on speakers it could be taken for
+    // the user's voice and move the script on.
+    const listenPhase = snapshot.listening?.phase ?? null;
+    if (preferences.cues && screen === 'prompter' && previousState !== null) {
+      if (state === 'gap' && previousState !== 'gap') tone?.cue('turn');
+      if (listenPhase === 'heard' && lastListenPhaseRef.current !== 'heard') tone?.cue('heard');
+      if (state === 'finished' && previousState !== 'finished') tone?.cue('done');
+    }
+    lastListenPhaseRef.current = listenPhase;
 
     // Pause tracking for the one-minute earbud rule.
     if (state === 'paused') {
@@ -1270,7 +1423,7 @@ export default function App() {
 
     // Prompt 5: remember where playback stopped so opening this script
     // later can offer "Continue". The store debounces the actual write.
-    if (activeScriptId !== null) {
+    if (activeScriptId !== null && !practiceRef.current) {
       if (state === 'finished') {
         if (lastSavedPositionRef.current !== null) {
           lastSavedPositionRef.current = null;
@@ -1295,7 +1448,7 @@ export default function App() {
 
     if (tone !== null) {
       const sessionOver = state === 'idle' || state === 'finished' || state === 'error';
-      if (!keepAwake || sessionOver) {
+      if (!preferences.keepAwake || sessionOver) {
         tone.stopHum();
       } else if (state === 'paused') {
         const pausedFor =
@@ -1319,7 +1472,7 @@ export default function App() {
     } else {
       lastBeepSecondRef.current = null;
     }
-  }, [snapshot, screen, keepAwake, activeScriptId, store]);
+  }, [snapshot, screen, preferences, activeScriptId, store, lines, settings]);
 
   // --- Prompt 5: phone behaviour ---------------------------------------------
 
@@ -1375,6 +1528,21 @@ export default function App() {
   // banner only appears between sessions; updating never reloads mid-session.
   useEffect(() => {
     if (!('serviceWorker' in navigator)) return;
+    if (import.meta.env.DEV) {
+      // The worker serves cached files first, which would show old code
+      // during development. Remove one left behind by an earlier version.
+      void navigator.serviceWorker.getRegistrations().then((registrations) => {
+        for (const registration of registrations) {
+          if (registration.active?.scriptURL.endsWith('/sw.js')) void registration.unregister();
+        }
+      });
+      void caches.keys().then((keys) => {
+        for (const key of keys) {
+          if (key.startsWith('audio-teleprompter-shell')) void caches.delete(key);
+        }
+      });
+      return;
+    }
     void registerPwa(
       (url) => navigator.serviceWorker.register(url).then(asRegistrationLike),
       (registration) => {
@@ -1400,8 +1568,6 @@ export default function App() {
   // --- render ---------------------------------------------------------------
 
   const activeScript = activeScriptId === null ? null : store.getScript(activeScriptId);
-  const continueScript =
-    pendingContinue === null ? null : store.getScript(pendingContinue.scriptId);
   const customPresets = store
     .snapshot()
     .presets.map((preset) => ({ ...preset, builtIn: false }));
@@ -1459,7 +1625,6 @@ export default function App() {
           onStop={handleStop}
           onSettingsChange={updateSettings}
           onAccept={handleAccept}
-          latencyMs={lastLatency}
           onUseTimedGap={handleUseTimedGap}
           onTurnOnMicAndResume={() => void handleTurnOnMicAndResume()}
           micError={micStatus === 'refused' ? micMessage : null}
@@ -1468,20 +1633,24 @@ export default function App() {
           onMarkGood={() => markTake('good')}
           onMarkBad={() => markTake('bad')}
           clapHint={takeLogEnabled && clapHint}
+          spokenWord={trackerRef.current.current(Date.now())}
+          getSignal={() => {
+            const live = engineRef.current?.getSnapshot();
+            return live?.state === 'listening'
+              ? (live.listening?.level ?? 0)
+              : trackerRef.current.energy(Date.now());
+          }}
+          summary={summary}
+          onPractise={(practiceLines) => void handleStart(null, practiceLines)}
+          voiceCommandsOn={
+            preferences.voiceCommands &&
+            settings.mode === 'echo' &&
+            settings.gapType === 'follow' &&
+            settings.howItChecks === 'words'
+          }
         />
         {flashOverlay}
         {takeLogPanel}
-        {showUpdateBanner && !updateDismissed && (
-          <div className="update-banner" role="status">
-            <span>A new version is ready.</span>
-            <button type="button" className="btn btn-accent" onClick={handleApplyUpdate}>
-              Update now
-            </button>
-            <button type="button" className="link-btn" onClick={() => setUpdateDismissed(true)}>
-              Later
-            </button>
-          </div>
-        )}
       </>
     );
   }
@@ -1489,42 +1658,86 @@ export default function App() {
   const hasPausedSession = hasSession && snapshot !== null && snapshot.state === 'paused';
   return (
     <>
+      {showUpdateBanner && !updateDismissed && (
+        <div className="update-banner" role="status">
+          <span>A new version is ready.</span>
+          <button type="button" className="btn btn-solid" onClick={handleApplyUpdate}>
+            Update now
+          </button>
+          <button type="button" className="link-btn" onClick={() => setUpdateDismissed(true)}>
+            Later
+          </button>
+        </div>
+      )}
       <ScriptScreen
+        scriptName={activeScript?.name ?? 'My first script'}
+        onRename={(name) => {
+          if (activeScriptId !== null) store.renameScript(activeScriptId, name);
+        }}
         scriptText={scriptText}
         onScriptTextChange={handleScriptTextChange}
         settings={settings}
         onSettingsChange={updateSettings}
-        keepAwake={keepAwake}
-        onKeepAwakeChange={setKeepAwake}
         voices={voices}
         voicesSettled={voicesSettled}
         speechSupported={speechSupported}
-        onPreviewVoice={previewVoice}
-        voicePreviewError={voicePreviewError}
-        startError={startError}
+        startError={startError ?? (settingsOpen ? null : voicePreviewError)}
+        storageProblemMessage={storageProblemMessage}
         hasPausedSession={hasPausedSession}
-        onStart={() => void handleStart()}
+        lastPosition={activeScript?.lastPosition ?? null}
+        onStart={(from) => void handleStart(from)}
         onResume={() => void handleResume()}
+        onHearLine={(pieces) => hear(pieces, settings.voiceId)}
+        studio={studio.state}
+        origin={PAGE_ORIGIN}
+        onPrepare={() => void studio.prepare()}
+        onCancelPrepare={studio.cancel}
+        onRecordLineAgain={(pieces) => hear(pieces, settings.voiceId, true)}
+        hearNote={hearNote}
+        onOpenFile={(file) => void handleOpenFile(file)}
+        onNewScript={handleNewScript}
+        onOpenLibrary={() => setLibraryOpen(true)}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenHelp={() => setScreen('help')}
         mic={micState}
         onMicEnable={() => void handleMicEnable()}
         onMicDeviceChange={(id) => void handleMicDeviceChange(id)}
-        onMicCheck={(check) => void handleMicCheck(check)}
-        onOpenLibrary={() => setLibraryOpen(true)}
-        onOpenHelp={() => setScreen('help')}
-        activeScriptName={activeScript === null ? null : activeScript.name}
-        storageProblemMessage={storageProblemMessage}
-        wakeLockUnsupported={wakeLockUnsupported}
-        customPresets={customPresets}
-        onApplyPreset={handleApplyPreset}
-        onSavePreset={handleSavePreset}
-        onDeletePreset={handleDeletePreset}
-        takeLogEnabled={takeLogEnabled}
-        onTakeLogChange={handleTakeLogChange}
-        beepOutputs={beepOutputs}
-        beepDeviceId={beepDeviceId}
-        onBeepDeviceChange={handleBeepDeviceChange}
-        beepRoutingAvailable={beepRoutingAvailable}
+        onMicCheck={() => void handleMicCheck()}
       />
+      {settingsOpen && (
+        <SettingsSheet
+          settings={settings}
+          onSettingsChange={updateSettings}
+          preferences={preferences}
+          onPreferencesChange={updatePreferences}
+          voices={voices}
+          language={navigator.language || 'en'}
+          speechSupported={speechSupported}
+          onChooseVoice={handleChooseVoice}
+          voicePreviewError={voicePreviewError}
+          studioVoices={{
+            studio: studio.state,
+            origin: PAGE_ORIGIN,
+            note: hearNote,
+            onConnect: () => void studio.connect(),
+            onChoose: handleChooseVoice,
+            onRecordAgain: () => void studio.prepare(true),
+            onDeleteAll: () => void studio.deleteAll(),
+          }}
+          customPresets={customPresets}
+          onApplyPreset={handleApplyPreset}
+          onSavePreset={handleSavePreset}
+          onDeletePreset={handleDeletePreset}
+          takeLogEnabled={takeLogEnabled}
+          onTakeLogChange={handleTakeLogChange}
+          beepOutputs={beepOutputs}
+          beepDeviceId={beepDeviceId}
+          onBeepDeviceChange={handleBeepDeviceChange}
+          beepRoutingAvailable={beepRoutingAvailable}
+          wakeLockUnsupported={wakeLockUnsupported}
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
       {libraryOpen && (
         <LibraryPanel
           store={store}
@@ -1533,26 +1746,6 @@ export default function App() {
           onActiveChanged={handleActiveChanged}
           onClose={() => setLibraryOpen(false)}
         />
-      )}
-      {pendingContinue !== null && continueScript !== null && (
-        <ContinueDialog
-          scriptName={continueScript.name}
-          position={pendingContinue.position}
-          onContinue={handleContinue}
-          onStartOver={handleStartOver}
-          onClose={() => setPendingContinue(null)}
-        />
-      )}
-      {showUpdateBanner && !updateDismissed && (
-        <div className="update-banner" role="status">
-          <span>A new version is ready.</span>
-          <button type="button" className="btn btn-accent" onClick={handleApplyUpdate}>
-            Update now
-          </button>
-          <button type="button" className="link-btn" onClick={() => setUpdateDismissed(true)}>
-            Later
-          </button>
-        </div>
       )}
       {flashOverlay}
       {takeLogPanel}

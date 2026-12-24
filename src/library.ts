@@ -70,9 +70,9 @@ const CHECKS = ['finish', 'words'] as const;
 const STRICTNESS = ['relaxed', 'normal', 'strict'] as const;
 
 /** Whole-number settings: stored values are rounded into their range. */
-const INTEGER_KEYS = ['longestPhrase', 'sentencePlays', 'paragraphPlays', 'chapterPlays', 'countdown'] as const;
+const INTEGER_KEYS = ['longestPhrase', 'sentencePlays', 'paragraphPlays', 'chapterPlays', 'countdown', 'cueWords'] as const;
 
-type NumberSettingKey = 'longestPhrase' | 'gapMultiplier' | 'shortestGap' | 'fixedGap' | 'paragraphPause' | 'chapterPause' | 'sentencePlays' | 'paragraphPlays' | 'chapterPlays' | 'speed' | 'countdown' | 'finishQuiet' | 'wordsQuiet' | 'noWordsTimeout' | 'silenceTimeout';
+type NumberSettingKey = 'longestPhrase' | 'gapMultiplier' | 'shortestGap' | 'fixedGap' | 'paragraphPause' | 'chapterPause' | 'sentencePlays' | 'paragraphPlays' | 'chapterPlays' | 'speed' | 'cueWords' | 'countdown' | 'finishQuiet' | 'wordsQuiet' | 'noWordsTimeout' | 'silenceTimeout';
 
 /**
  * Rebuild a PlaybackSettings object from anything: missing fields fall back
@@ -116,6 +116,7 @@ export function sanitizeSettings(raw: unknown): PlaybackSettings {
   pickNumber('paragraphPlays');
   pickNumber('chapterPlays');
   pickNumber('speed');
+  pickNumber('cueWords');
   pickNumber('countdown');
   pickNumber('finishQuiet');
   pickNumber('wordsQuiet');

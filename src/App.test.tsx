@@ -7,64 +7,37 @@ import App from './App';
 describe('App (script screen)', () => {
   const html = renderToStaticMarkup(<App />);
 
-  it('shows the heading and the format hint', () => {
+  it('shows the heading, the example script and the format hint', () => {
     expect(html).toContain('Audio Teleprompter');
+    expect(html).toContain('This is your audio teleprompter.');
     expect(html).toContain('# Title');
     expect(html).toContain('blank line');
     expect(html).toContain('[brackets]');
   });
 
-  it('shows the example script split', () => {
-    expect(html).toContain('Intro');
-    expect(html).toContain('Hi there.');
-    expect(html).toContain('Outro');
-    expect(html).toContain('Thanks for watching.');
-  });
-
-  it('shows the word count and labels the session length as an estimate', () => {
+  it('shows the word count and an approximate session length', () => {
     expect(html).toContain('words');
-    expect(html).toContain('estimate');
+    expect(html).toMatch(/about <strong>\d+s/);
   });
 
-  it('shows the main settings in plain words, plus More settings', () => {
-    for (const label of [
-      'Mode',
-      'Pause after each',
-      'Gap',
-      'Play each sentence',
-      'Play each paragraph',
-      'Play each chapter',
-      'Voice',
-      'Speed',
-      'More settings',
-    ]) {
-      expect(html).toContain(label);
+  it('offers the four modes, with one chosen', () => {
+    for (const name of ['Repeat after me', 'Follow my voice', 'Cue me', 'Speak along']) {
+      expect(html).toContain(name);
     }
-  });
-
-  it('offers the keep-earbuds-awake setting with its one-line explanation', () => {
-    expect(html).toContain('Keep earbuds awake');
-    expect(html).toContain('first word being cut off');
+    expect(html.match(/aria-checked="true"/g)).toHaveLength(1);
   });
 
   it('has one obvious Start button', () => {
-    expect(html).toContain('>Start<');
+    expect(html.match(/btn-accent/g)).toHaveLength(1);
+    expect(html).toMatch(/Start<\/button>/);
   });
 
   it('says what to do when the browser cannot speak', () => {
     expect(html).toContain('This browser cannot speak.');
   });
 
-  // Prompt 7: the take log exists as an opt-in setting, off by default, and
-  // its beep/log UI is not shown until it is turned on.
-  it('offers the take log off by default, with no sync beep or log UI yet', () => {
-    expect(html).toContain('Take log');
-    expect(html).toContain('Off by default');
-    expect(html).not.toContain('Sync beep speaker');
+  it('shows no take-log or flash UI until it is used', () => {
     expect(html).not.toContain('sync-flash');
     expect(html).not.toContain('Download CSV');
-    // The checkbox is present and unchecked (no `checked` attribute).
-    expect(html).toMatch(/<input[^>]*id="take-log"[^>]*>/);
-    expect(html).not.toMatch(/<input[^>]*id="take-log"[^>]*checked/);
   });
 });

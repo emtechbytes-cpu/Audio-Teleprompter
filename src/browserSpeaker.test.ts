@@ -64,6 +64,7 @@ function makeTimers() {
   let nextId = 1;
   const timers = new Map<number, { at: number; fn: () => void }>();
   return {
+    now: () => now,
     setTimeout(fn: () => void, ms: number): number {
       const id = nextId;
       nextId += 1;
@@ -135,6 +136,7 @@ function makeHarness(overrides: Partial<BrowserSpeakerDeps> = {}) {
     askUseOnlineVoice: () => true,
     setTimeout: (fn, ms) => timers.setTimeout(fn, ms),
     clearTimeout: (id) => timers.clearTimeout(id),
+    now: () => timers.now(),
     ...overrides,
   };
   const speaker = createBrowserSpeaker(deps);
@@ -250,6 +252,44 @@ describe('browser speaker', () => {
     expect(h.eventsLog).toEqual(['start', 'end']);
   });
 
+  it('tries a line again when the browser ends it without speaking it', () => {
+    const h = makeHarness();
+    h.synth.voices = [fakeVoice('Microsoft Ryan', 'en-GB', true)];
+    h.speak('This line is far too long to end at once.');
+    h.utterances[0].onend?.();
+    expect(h.eventsLog).toEqual([]);
+    h.timers.advance(200);
+    expect(h.utterances).toHaveLength(2);
+    h.utterances[0].onend?.(); // late event from the first try is ignored
+    h.utterances[1].onstart?.();
+    h.synth.speaking = true;
+    h.timers.advance(2500);
+    h.utterances[1].onend?.();
+    expect(h.eventsLog).toEqual(['start', 'end']);
+  });
+
+  it('reports a line the browser skips twice instead of racing on', () => {
+    const h = makeHarness();
+    h.synth.voices = [fakeVoice('Microsoft Ryan', 'en-GB', true)];
+    h.speak('This line is far too long to end at once.');
+    h.utterances[0].onend?.();
+    h.timers.advance(200);
+    h.utterances[1].onend?.();
+    expect(h.eventsLog).toHaveLength(1);
+    expect(h.eventsLog[0]).toContain('skipped this line without speaking it');
+  });
+
+  it('does not try a skipped line again after it was cancelled', () => {
+    const h = makeHarness();
+    h.synth.voices = [fakeVoice('Microsoft Ryan', 'en-GB', true)];
+    const handle = h.speak('This line is far too long to end at once.');
+    h.utterances[0].onend?.();
+    handle.cancel();
+    h.timers.advance(1000);
+    expect(h.utterances).toHaveLength(1);
+    expect(h.eventsLog).toEqual([]);
+  });
+
   it('keeps waiting while the browser is still speaking', () => {
     const h = makeHarness();
     h.synth.voices = [fakeVoice('Microsoft Ryan', 'en-GB', true)];
@@ -266,6 +306,8 @@ describe('browser speaker', () => {
     h.speak('Hi.', { speed: 1 });
     const u = h.utterances[0];
     u.onstart?.();
+    h.synth.speaking = true;
+    h.timers.advance(1000);
     u.onend?.();
     u.onend?.();
     expect(h.eventsLog).toEqual(['start', 'end']);
@@ -285,6 +327,8 @@ describe('browser speaker', () => {
     h.synth.voices = [fakeVoice('Microsoft Ryan', 'en-GB', true)];
     h.speak('Hi.', { speed: 1 });
     h.utterances[0].onstart?.();
+    h.synth.speaking = true;
+    h.timers.advance(1000);
     h.utterances[0].onerror?.({ error: 'interrupted' });
     expect(h.eventsLog).toEqual(['start', 'end']);
   });
@@ -346,5 +390,54 @@ describe('voice picking', () => {
   it('pickOnDeviceVoice returns null when there is no on-device voice', () => {
     expect(pickOnDeviceVoice([fakeVoice('Google', 'en-US', false)], 'en-US')).toBeNull();
     expect(pickOnDeviceVoice([], 'en-US')).toBeNull();
+  });
+});
+
+describe('word progress', () => {
+  it('reports the start, each word and the end, and stops after cancel', () => {
+    const synth = new FakeSynth();
+    synth.voices = [
+      { name: 'V', lang: 'en-GB', voiceURI: 'v', localService: true, default: true },
+    ];
+    const timers = makeTimers();
+    const speaker = createBrowserSpeaker({
+      synth,
+      makeUtterance: (text) => ({ text }) as unknown as SpeechSynthesisUtterance,
+      deviceLanguage: 'en-GB',
+      askUseOnlineVoice: () => false,
+      setTimeout: timers.setTimeout,
+      clearTimeout: timers.clearTimeout,
+      now: timers.now,
+    });
+    const seen: unknown[] = [];
+    speaker.onProgress((event) => seen.push(event));
+    const events = { onStart: () => undefined, onEnd: () => undefined, onError: () => undefined };
+    type U = {
+      onstart(): void;
+      onend(): void;
+      onboundary(e: { name: string; charIndex: number }): void;
+    };
+
+    speaker.speak('Hello there', { speed: 1.2 }, events);
+    const first = synth.spoken[0] as unknown as U;
+    first.onstart();
+    first.onboundary({ name: 'sentence', charIndex: 0 });
+    first.onboundary({ name: 'word', charIndex: 6 });
+    synth.speaking = true;
+    timers.advance(1000);
+    first.onend();
+    expect(seen).toEqual([
+      { type: 'start', text: 'Hello there', speed: 1.2 },
+      { type: 'word', charIndex: 6 },
+      { type: 'end' },
+    ]);
+
+    seen.length = 0;
+    const handle = speaker.speak('Again', { speed: 1 }, events);
+    const second = synth.spoken[1] as unknown as U;
+    second.onstart();
+    handle.cancel();
+    second.onboundary({ name: 'word', charIndex: 0 });
+    expect(seen).toEqual([{ type: 'start', text: 'Again', speed: 1 }, { type: 'end' }]);
   });
 });

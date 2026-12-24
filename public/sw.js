@@ -14,8 +14,28 @@
  * offline prompter, which uses the browser's own voices.
  */
 
-const SHELL_CACHE = 'audio-teleprompter-shell-v1';
+const SHELL_CACHE = 'audio-teleprompter-shell-v2';
 const SHELL_URLS = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './maskable-icon-512.png'];
+
+/*
+ * The script, stylesheet and font have hashed names and were loaded before
+ * this worker existed, so on a first visit nothing would have cached them.
+ * Read their names from the page (and the stylesheet) and store them too.
+ * Large on-demand files (the speech recogniser) are not named there.
+ */
+async function cacheBuiltAssets(cache) {
+  const page = await (await fetch('./index.html')).text();
+  const urls = [...page.matchAll(/(?:src|href)="([^"]*assets\/[^"]+)"/g)].map(
+    (match) => new URL(match[1], self.registration.scope).href,
+  );
+  for (const url of urls.filter((u) => u.endsWith('.css'))) {
+    const css = await (await fetch(url)).text();
+    for (const match of css.matchAll(/url\(["']?([^"')]+latin-(?:standard|wdth|wght)-normal[^"')]*)["']?\)/g)) {
+      urls.push(new URL(match[1], url).href);
+    }
+  }
+  await cache.addAll([...new Set(urls)]);
+}
 
 self.addEventListener('install', (event) => {
   // Precache the shell, then STOP: the new worker waits until the user asks
@@ -24,7 +44,10 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(SHELL_CACHE)
-      .then((cache) => cache.addAll(SHELL_URLS))
+      .then(async (cache) => {
+        await cache.addAll(SHELL_URLS);
+        await cacheBuiltAssets(cache);
+      })
       .catch(() => undefined),
   );
 });

@@ -1657,3 +1657,46 @@ D four.`,
     expect(h.speaker.calls[h.speaker.calls.length - 1].text).toBe('C three.');
   });
 });
+
+// ---------------------------------------------------------------------------
+// Cue me: speak only the opening words
+// ---------------------------------------------------------------------------
+
+describe('Cue me', () => {
+  const CUE = { ...EXAMPLE_A_SETTINGS, sentencePlays: 1, countdown: 0, cueWords: 2 };
+
+  it('speaks only the opening words but shows, and leaves time for, the whole line', () => {
+    const h = setup(EXAMPLE_SCRIPT, CUE);
+    h.engine.play();
+    h.clock.advance(1600); // "Hi there." is too short to cut: 0.6 s + 1.0 s gap
+    expect(speaks(h).map((c) => c.text)).toEqual(['Hi there.', 'Today I']);
+    expect(h.engine.getSnapshot().currentText).toBe('Today I tested three tools,');
+    h.clock.advance(600);
+    // The same 1.95 s gap as when all five words are spoken.
+    expect(h.engine.getSnapshot()).toMatchObject({ state: 'gap', remainingMs: 1950 });
+  });
+
+  it('Repeat reads the whole line, and the next line is a cue again', () => {
+    const h = setup(EXAMPLE_SCRIPT, CUE);
+    h.engine.play();
+    h.clock.advance(1700);
+    h.engine.repeat();
+    h.clock.advance(3500);
+    expect(speaks(h).map((c) => c.text).slice(-2)).toEqual(['Today I tested three tools,', 'and one']);
+  });
+
+  it('a missed line is replayed in full, and the whole line is expected', () => {
+    const h = setupFollow('# A\nToday I tested three tools.', { ...FOLLOW_A_1, cueWords: 2 });
+    firstListening(h);
+    expect(h.listener.active?.expected).toBe('Today I tested three tools.');
+    h.clock.advance(8000); // said nothing
+    expect(h.speaker.calls.map((c) => c.text)).toEqual(['Today I', 'Today I tested three tools.']);
+  });
+
+  it('has no effect in Shadow', () => {
+    const h = setup(EXAMPLE_SCRIPT, { ...CUE, mode: 'shadow' });
+    h.engine.play();
+    h.clock.advance(1000);
+    expect(speaks(h)[1].text).toContain('surprised me.');
+  });
+});

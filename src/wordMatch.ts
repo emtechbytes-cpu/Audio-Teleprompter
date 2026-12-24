@@ -285,3 +285,14 @@ export function matchLine(
   }
   return { matched, matchedWords, missedWords, matchedCount, expectedCount: n, fraction };
 }
+
+/**
+ * For the on-screen highlight: one flag per normalised word of the expected
+ * text, true when it was heard. Unlike matchedWords, repeated words ("the
+ * ... the") each get their own flag.
+ */
+export function heardFlags(expectedText: string, heardText: string): boolean[] {
+  const expected = normalizeWords(expectedText);
+  const heard = new Set(matchExpectedIndices(expected, normalizeWords(heardText)));
+  return expected.map((_, i) => heard.has(i));
+}

@@ -61,7 +61,7 @@ const baseProps = {
 };
 
 describe('PrompterScreen', () => {
-  it('says LISTEN while the voice speaks and SPEAK during the gap', () => {
+  it('says LISTEN while the voice speaks and YOUR TURN during the gap', () => {
     const speaking = renderToStaticMarkup(<PrompterScreen {...baseProps} snapshot={snap()} />);
     expect(speaking).toContain('LISTEN');
     const gapping = renderToStaticMarkup(
@@ -70,8 +70,10 @@ describe('PrompterScreen', () => {
         snapshot={snap({ state: 'gap', remainingMs: 1500, phaseTotalMs: 2000 })}
       />,
     );
-    expect(gapping).toContain('SPEAK');
-    expect(gapping).toContain('Repeat it now');
+    expect(gapping).toContain('YOUR TURN');
+    // The whole-screen frame follows whose turn it is.
+    expect(speaking).toContain('data-turn="app"');
+    expect(gapping).toContain('data-turn="you"');
     expect(gapping).toContain('gapbar');
     expect(gapping).toContain('aria-valuenow="75"');
   });
@@ -121,7 +123,7 @@ describe('PrompterScreen', () => {
       />,
     );
     expect(html).toContain('No speech voices are available in this browser.');
-    expect(html).toContain('Press Repeat');
+    expect(html).toContain('Press Resume to try this line again.');
   });
 
   it('shows the finished notice', () => {
@@ -349,5 +351,69 @@ describe('PrompterScreen', () => {
       />,
     );
     expect(errored).toContain('Turn on microphone and resume');
+  });
+
+  // --- Word highlight, wrap-up, and controls that match the mode ----------
+
+  it('marks the word being spoken and dims the words still to come', () => {
+    const html = renderToStaticMarkup(
+      <PrompterScreen {...baseProps} snapshot={snap()} spokenWord={0} />,
+    );
+    expect(html).toContain('<span class="word word-now">Hello</span>');
+    expect(html).toContain('<span class="word word-ahead">there.</span>');
+  });
+
+  it('marks the words the recogniser has heard', () => {
+    const base = listeningSnap('your-turn');
+    const html = renderToStaticMarkup(
+      <PrompterScreen
+        {...baseProps}
+        snapshot={{ ...base, listening: { ...base.listening!, heardWords: ['hello'] } }}
+      />,
+    );
+    expect(html).toContain('<span class="word word-heard">Hello</span>');
+    expect(html).toContain('<span class="word">there.</span>');
+  });
+
+  it('offers Pause in every running state, including while listening', () => {
+    for (const state of ['countdown', 'speaking', 'gap', 'boundaryPause', 'listening'] as const) {
+      expect(
+        renderToStaticMarkup(<PrompterScreen {...baseProps} snapshot={snap({ state })} />),
+      ).toContain('<span>Pause</span>');
+    }
+  });
+
+  it('shows the session summary with the lines worth practising', () => {
+    const html = renderToStaticMarkup(
+      <PrompterScreen
+        {...baseProps}
+        snapshot={snap({ state: 'finished' })}
+        onPractise={noop}
+        summary={{
+          activeMs: 65000,
+          lines: 4,
+          words: 12,
+          retries: 2,
+          tricky: [{ index: 1, text: 'This is a test line.', retries: 2 }],
+        }}
+      />,
+    );
+    expect(html).toContain('1m 5s');
+    expect(html).toContain('This is a test line.');
+    expect(html).toContain('Practise these lines');
+  });
+
+  it('shows a control that works in Follow my voice, not a timed-gap slider', () => {
+    const html = renderToStaticMarkup(
+      <PrompterScreen
+        {...baseProps}
+        adjustOpen
+        settings={{ ...DEFAULT_SETTINGS, gapType: 'follow' }}
+        snapshot={snap()}
+      />,
+    );
+    expect(html).toContain('prompter-quiet');
+    expect(html).not.toContain('prompter-fixed-gap');
+    expect(html).not.toContain('prompter-gap-multiplier');
   });
 });

@@ -11,11 +11,34 @@
  * unavailable; tests inject a fake factory.
  */
 
+export type CueKind = 'turn' | 'heard' | 'done';
+
+/** Notes per cue: [frequency in Hz, start in seconds, length in seconds]. */
+export const CUE_NOTES: Record<CueKind, ReadonlyArray<readonly [number, number, number]>> = {
+  turn: [[587, 0, 0.09]],
+  heard: [
+    [784, 0, 0.06],
+    [1175, 0.06, 0.09],
+  ],
+  done: [
+    [587, 0, 0.12],
+    [784, 0.12, 0.12],
+    [1175, 0.24, 0.24],
+  ],
+};
+const CUE_PEAK = 0.05;
+
 export interface TonePlayer {
   /** Call from a user gesture so the context is allowed to make sound. */
   resume(): void;
   /** One short, soft countdown beep. */
   beep(): void;
+  /**
+   * A short sound that says what is happening, for someone looking at the
+   * lens and not the screen: 'turn' (say it now), 'heard' (line accepted),
+   * 'done' (end of the script).
+   */
+  cue(kind: CueKind): void;
   /** Start the constant, extremely quiet keep-awake tone. */
   startHum(): void;
   /** Fade the keep-awake tone out. */
@@ -105,6 +128,28 @@ export function createTonePlayer(
         osc.stop(t + BEEP_SECONDS + 0.02);
       } catch {
         /* audio is best-effort; the voice and the timers carry the session */
+      }
+    },
+    cue(kind) {
+      const c = ensure();
+      if (c === null) return;
+      try {
+        for (const [hz, at, length] of CUE_NOTES[kind]) {
+          const t = c.currentTime + at;
+          const osc = c.createOscillator();
+          const gain = c.createGain();
+          osc.type = 'triangle';
+          osc.frequency.value = hz;
+          gain.gain.setValueAtTime(0.0001, t);
+          gain.gain.exponentialRampToValueAtTime(CUE_PEAK, t + 0.01);
+          gain.gain.exponentialRampToValueAtTime(0.0001, t + length);
+          osc.connect(gain);
+          gain.connect(c.destination);
+          osc.start(t);
+          osc.stop(t + length + 0.02);
+        }
+      } catch {
+        /* best-effort, like the beep */
       }
     },
     startHum() {

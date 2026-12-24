@@ -16,6 +16,9 @@
  * - Missing "end" events are detected by polling `synth.speaking` /
  *   `synth.pending` after "start": if the browser reports it is no longer
  *   speaking, the item is treated as ended.
+ * - A line that "ends" sooner than any voice could say it was never spoken
+ *   (Chrome's speech can get stuck and end every line at once). It is tried
+ *   once more, then reported, so a script is never skipped in silence.
  * - If speech never starts, or stays stuck, no retry happens here; the
  *   engine's item time limit owns retries and the error state.
  * - Voices load late in some browsers: an empty voice list is waited on
@@ -36,6 +39,13 @@ export interface BrowserVoiceInfo {
   label: string;
 }
 
+/** Where the voice is within the text it was given. */
+export type SpeechProgress =
+  /** durationMs is known only for recordings. */
+  | { type: 'start'; text: string; speed: number; durationMs?: number }
+  | { type: 'word'; charIndex: number }
+  | { type: 'end' };
+
 export interface BrowserSpeaker extends Speaker {
   /** The current voice list (may be empty until voices have loaded). */
   getVoices(): BrowserVoiceInfo[];
@@ -43,6 +53,13 @@ export interface BrowserSpeaker extends Speaker {
   onVoicesChanged(callback: () => void): () => void;
   /** The voice the default selection would pick, or null if there is none. */
   defaultVoiceId(): string | null;
+  /**
+   * Follow the voice word by word, for the on-screen highlight. Kept apart
+   * from the engine's Speaker events on purpose: it is display only and can
+   * never affect timing. Some voices never report words; they send 'start'
+   * and 'end' only.
+   */
+  onProgress(callback: (event: SpeechProgress) => void): () => void;
   /** Stop listening for voice changes and cancel any active speech. */
   dispose(): void;
 }
@@ -71,7 +88,20 @@ export interface BrowserSpeakerDeps {
   askUseOnlineVoice(): boolean;
   setTimeout(fn: () => void, ms: number): number;
   clearTimeout(id: number): void;
+  /** Clock in ms, used to spot lines that ended without being spoken. */
+  now(): number;
 }
+
+/**
+ * Fastest believable speech, per letter or digit at speed 1. Real voices take
+ * about 60 ms, so this only catches lines that were not spoken at all.
+ */
+const MIN_MS_PER_CHAR = 10;
+/** Pause before trying a silent line again, so a stuck browser can reset. */
+const SILENT_RETRY_MS = 200;
+const SILENT_MESSAGE =
+  'The browser skipped this line without speaking it. Try it again. ' +
+  'If that fails, close the browser completely and open it again.';
 
 /** How long to wait for voices to load before reporting "no voices". */
 const VOICES_LOAD_WAIT_MS = 2000;
@@ -168,6 +198,10 @@ export function createBrowserSpeaker(deps: BrowserSpeakerDeps): BrowserSpeaker {
   /** The active utterance, kept so it is not collected before it ends. */
   let activeUtterance: SpeechSynthesisUtterance | null = null;
   let disposed = false;
+  const progressListeners = new Set<(event: SpeechProgress) => void>();
+  const progress = (event: SpeechProgress): void => {
+    for (const callback of [...progressListeners]) callback(event);
+  };
 
   const onVoicesChangedInternal = (): void => {
     for (const callback of [...voiceListeners]) callback();
@@ -201,6 +235,10 @@ export function createBrowserSpeaker(deps: BrowserSpeakerDeps): BrowserSpeaker {
     let waitTimerId: number | null = null;
     let waitListener: (() => void) | null = null;
     let utterance: SpeechSynthesisUtterance | null = null;
+    let spokeAt = 0;
+    let retried = false;
+    const minimumMs =
+      ((text.match(/[\p{L}\p{N}]/gu)?.length ?? 0) * MIN_MS_PER_CHAR) / clampRate(options.speed);
 
     const stopPolling = (): void => {
       if (pollId !== null) {
@@ -230,6 +268,7 @@ export function createBrowserSpeaker(deps: BrowserSpeakerDeps): BrowserSpeaker {
       stopPolling();
       clearWait();
       releaseUtterance();
+      progress({ type: 'end' });
       events.onEnd();
     };
 
@@ -239,7 +278,34 @@ export function createBrowserSpeaker(deps: BrowserSpeakerDeps): BrowserSpeaker {
       stopPolling();
       clearWait();
       releaseUtterance();
+      progress({ type: 'end' });
       events.onError(new Error(message));
+    };
+
+    /** The browser says the line is over: believe it only if it had time. */
+    const finishIfSpoken = (): void => {
+      if (settled) return;
+      if (deps.now() - spokeAt >= minimumMs) {
+        finishEnd();
+        return;
+      }
+      stopPolling();
+      if (retried) {
+        finishError(SILENT_MESSAGE);
+        return;
+      }
+      retried = true;
+      // Late events from the first try must not count for the second.
+      utterance = null;
+      try {
+        deps.synth.cancel();
+      } catch {
+        // Nothing was speaking; ignore.
+      }
+      waitTimerId = deps.setTimeout(() => {
+        waitTimerId = null;
+        if (!settled) beginSpeech();
+      }, SILENT_RETRY_MS);
     };
 
     /**
@@ -261,7 +327,7 @@ export function createBrowserSpeaker(deps: BrowserSpeakerDeps): BrowserSpeaker {
       const tick = (): void => {
         if (settled) return;
         if (!deps.synth.speaking && !deps.synth.pending) {
-          finishEnd();
+          finishIfSpoken();
           return;
         }
         pollId = deps.setTimeout(tick, END_POLL_MS);
@@ -308,26 +374,33 @@ export function createBrowserSpeaker(deps: BrowserSpeakerDeps): BrowserSpeaker {
       u.lang = voice.lang;
       u.rate = clampRate(options.speed);
       u.onstart = () => {
-        if (settled) return;
+        if (settled || utterance !== u) return;
         startPolling();
+        progress({ type: 'start', text, speed: clampRate(options.speed) });
         events.onStart();
       };
+      u.onboundary = (event) => {
+        // Sentence boundaries repeat the first word's position; skip them.
+        if (settled || utterance !== u || (event.name !== undefined && event.name === 'sentence')) return;
+        progress({ type: 'word', charIndex: event.charIndex });
+      };
       u.onend = () => {
-        finishEnd();
+        if (utterance === u) finishIfSpoken();
       };
       u.onerror = (event) => {
-        if (settled) return;
+        if (settled || utterance !== u) return;
         const code = (event as SpeechSynthesisErrorEvent).error;
         if (code === 'canceled' || code === 'interrupted') {
           // Cancelled by something other than our own cancel() (which sets
           // settled first). The browser reports the item is no longer
           // speaking, so per the missing-end rule it is treated as ended.
-          finishEnd();
+          finishIfSpoken();
           return;
         }
         finishError(plainErrorMessage(code));
       };
 
+      spokeAt = deps.now();
       try {
         deps.synth.speak(u);
       } catch (error) {
@@ -365,6 +438,7 @@ export function createBrowserSpeaker(deps: BrowserSpeakerDeps): BrowserSpeaker {
         stopPolling();
         clearWait();
         releaseUtterance();
+        progress({ type: 'end' });
         // cancel() never fires onEnd or onError: the engine interrupts by
         // starting a new run (Prompt 2 design rule).
         try {
@@ -382,6 +456,7 @@ export function createBrowserSpeaker(deps: BrowserSpeakerDeps): BrowserSpeaker {
     deps.synth.removeEventListener('voiceschanged', onVoicesChangedInternal);
     voiceListeners.clear();
     voiceWaiters.clear();
+    progressListeners.clear();
     if (activeUtterance !== null) {
       activeUtterance = null;
       try {
@@ -392,5 +467,12 @@ export function createBrowserSpeaker(deps: BrowserSpeakerDeps): BrowserSpeaker {
     }
   }
 
-  return { speak, getVoices, onVoicesChanged, defaultVoiceId, dispose };
+  function onProgress(callback: (event: SpeechProgress) => void): () => void {
+    progressListeners.add(callback);
+    return () => {
+      progressListeners.delete(callback);
+    };
+  }
+
+  return { speak, getVoices, onVoicesChanged, defaultVoiceId, onProgress, dispose };
 }

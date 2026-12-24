@@ -21,12 +21,19 @@ The user is standing away from the device and looking at the lens. Two things fo
 - Echo (default): hear a unit, then a silent gap to repeat it.
 - Shadow: the voice reads continuously and the user speaks along. There are no gaps. Paragraph pauses, chapter pauses and repeats still apply.
 
+The script screen offers four modes, each a small patch over the settings below. Choosing one never resets the voice, speed, pauses or repeats.
+- Repeat after me: Echo with a timed gap.
+- Follow my voice: Echo with gap type Follow my voice.
+- Cue me: Echo with "Words to cue" above 0. Only the first words of each unit are spoken. A timed gap still fits the whole unit. Repeat, and a replay after a missed line, speak the whole unit.
+- Speak along: Shadow.
+
 ## 4. Settings
 | Setting | Default | Range |
 |---|---|---|
 | Mode | Echo | Echo, Shadow |
 | Pause after each (unit) | Phrase | Phrase, Sentence, Paragraph (Echo only) |
 | Longest phrase | 10 words | 5 to 20 |
+| Words to cue | 0 (whole unit) | 0 to 8 (Echo only); choosing Cue me sets 3 |
 | Gap type | Match my line | Match my line, Fixed, Follow my voice (Echo only) |
 | Gap multiplier | 1.3 | 0.5 to 3.0 |
 | Shortest gap | 1.0 s | 0 to 5 s |
@@ -36,7 +43,7 @@ The user is standing away from the device and looking at the lens. Two things fo
 | Play each sentence | 1 time | 1 to 10 |
 | Play each paragraph | 1 time | 1 to 10 |
 | Play each chapter | 1 time | 1 to 10 |
-| Voice | best on-device match for the device language | available voices |
+| Voice | best on-device match for the device language | available voices, and VoiceStudio voices |
 | Speed | 1.0 | 0.5 to 2.0 |
 | Countdown | 3 s | 0 to 10 s |
 | How it checks (Follow my voice) | Listen for me to finish | Listen for me to finish, Check my words |
@@ -48,7 +55,13 @@ The user is standing away from the device and looking at the lens. Two things fo
 
 "Play each X" is the total number of plays, so 1 means no repeat.
 
-The last six settings apply only when Gap type is Follow my voice. "Check my words" uses on-device Whisper (Transformers.js): the recogniser runs inside the browser tab, the first use downloads the model once (about 80 MB for the default size, cached by the browser), and after that it works offline. Nothing is recorded and audio never leaves the device.
+The six settings from "How it checks" down apply only when Gap type is Follow my voice. "Check my words" uses on-device Whisper (Transformers.js): the recogniser runs inside the browser tab, the first use downloads the model once (about 80 MB for the default size, cached by the browser), and after that it works offline. Nothing is recorded and audio never leaves the device.
+
+VoiceStudio voices come from a separate program on the same computer (`http://127.0.0.1:3900`). They are never generated during a session. Prepare voice records every speech item the engine can ask for with the current settings (in Cue me, both the cue and the whole unit), at normal speed, one at a time. Each recording has its silence trimmed and its loudness evened, is rejected if it holds no speech or is implausibly short, and is kept in IndexedDB under voice + exact text. Speed is applied at playback. An item without a recording is read by the computer voice; Start is never blocked. The app contacts VoiceStudio only after the user asks for something that needs it.
+
+Kept per device, not per script: Keep the screen awake, Sound cues, and Spoken commands. Sound cues are never played while the microphone is listening.
+
+Spoken commands ("repeat that", "go back", "skip this line", "pause") work only with "Check my words". A command must be the whole utterance and is ignored when its words are part of the current line, so a script can still contain them.
 
 Optional, not a playback setting: Take log (default Off) and the sync beep speaker (default output). See section 11.
 
@@ -180,6 +193,9 @@ Example B: the example settings except unit = Sentence and Play each paragraph =
 - Vite, React, TypeScript in strict mode, Vitest. Runs entirely in the browser: no backend, accounts or analytics. Scripts stay on the device unless the user chooses an online voice.
 - The parser and playback engine are plain TypeScript with no React or browser imports.
 - The engine receives a Speaker (makes sound), a Clock (time and timers) and a Listener (the microphone, for Follow my voice), so tests can use fakes and the voice and recogniser can be replaced later.
+- `studioSpeaker.ts` implements Speaker over the recordings and hands everything else to the browser voice, so the engine does not know which is speaking.
+- The word highlight comes from the browser's word events, with an estimate when a voice sends none. It is display only and never affects timing.
+- The wrap-up (time, tricky lines) is a passive observer of snapshots. "Practise these lines" runs a separate session and does not change the script's saved place.
 - The take log (section 11) is a passive observer of published snapshots. It never calls into the engine, so it cannot change playback. With the log off, no recorder, AudioContext, beep or flash exists. Its recorder is plain TypeScript with an injected clock; the sync beep and CSV download are the only browser parts.
 - Keep dependencies few. Ask before adding a large one.
 
@@ -189,6 +205,7 @@ Handle these and test on real devices:
 - Speech must be started by a tap or key press.
 - Online browser voices send text away and fail offline (see section 4).
 - A speech "end" event can fail to arrive, or arrive late from speech that was cancelled.
+- Chrome's speech can get stuck: every line "ends" at once and nothing is heard. A line that ends sooner than 10 ms per letter was not spoken. It is tried once more, then playback stops in the error state with a plain message. It must never count as spoken.
 - The browser's own speech pause and resume are unreliable. Do not use them; cancel and replay.
 - Bluetooth earbuds can sleep during silence and clip the first syllable afterwards.
 - Screen wake lock, offline use and installing need HTTPS (localhost is exempt). A phone opening http://<computer's IP> will not have them.
@@ -197,7 +214,7 @@ Handle these and test on real devices:
 - A Bluetooth headset microphone usually lowers the sound quality the user hears. Let the user choose the microphone and warn them.
 - "Check my words" uses on-device Whisper (Prompt 4 Part C). The first use downloads the model once (about 80 MB for the default size) from the Hugging Face CDN and the browser caches it; after that it works offline. The one-time download needs the network.
 - The model prefers WebGPU and falls back to the CPU when WebGPU is absent. The CPU path downloads an extra runtime binary (about 27 MB) once, also cached.
-- Recognition accuracy with a real accent is untested until the user tries it. The test page at /recognisers.html compares the tiny, base and small models by ear; the app's model size is one constant (WHISPER_MODEL in src/whisperListener.ts).
+- Recognition accuracy with a real accent is untested until the user tries it. The app's model size is one constant (WHISPER_MODEL in src/whisperListener.ts).
 - The English-only model onnx-community/whisper-base.en must be called without language/task options: Transformers.js rejects those options on English-only Whisper models. The loader passes no options and resamples the audio to 16 kHz mono itself.
 - The built-in browser speech recognition API was not used: it varies by platform and some engines send audio online. The Listener interface keeps the recogniser swappable.
 - Follow my voice capture uses an AudioWorklet for continuous audio while the AnalyserNode still drives the level meter and speech start/end detection. AudioWorklet needs the same secure context as the microphone. The browser capture path was checked in Chrome; a full spoken run on a real phone microphone still needs the user's real-device test.

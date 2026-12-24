@@ -35,3 +35,26 @@ describe('estimateSessionMs', () => {
     expect(loose).toBeGreaterThan(tight);
   });
 });
+
+describe('estimateSessionMs follows the playback order', () => {
+  const S = { ...SETTINGS, countdown: 0, paragraphPause: 0, chapterPause: 0 };
+
+  it('has no gaps in Speak along', () => {
+    expect(estimateSessionMs(SCRIPT, { ...S, mode: 'shadow' })).toBeLessThan(
+      estimateSessionMs(SCRIPT, S) / 2,
+    );
+  });
+
+  it('counts the countdown, and the pause between chapters but not after the last', () => {
+    const two = '# A\nHello there.\n\n# B\nGoodbye now.';
+    const base = estimateSessionMs(two, S);
+    expect(estimateSessionMs(two, { ...S, countdown: 3 })).toBe(base + 3000);
+    expect(estimateSessionMs(two, { ...S, chapterPause: 5 })).toBe(base + 5000);
+    expect(estimateSessionMs(two, { ...S, chapterPause: 5, chapterPlays: 2 })).toBe(base * 2 + 15000);
+  });
+
+  it('takes less time when only cues are spoken', () => {
+    const long = 'Today I tested three very different tools for you.';
+    expect(estimateSessionMs(long, { ...S, cueWords: 3 })).toBeLessThan(estimateSessionMs(long, S));
+  });
+});

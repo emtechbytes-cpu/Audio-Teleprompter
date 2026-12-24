@@ -119,6 +119,11 @@ export interface PlaybackSettings {
   voiceId?: string;
   /** Speech rate (0.5 to 2.0). */
   speed: number;
+  /**
+   * "Cue me" (Echo only): speak just the first few words of each piece and
+   * leave the rest to memory. 0 = speak the whole piece; otherwise 1 to 8.
+   */
+  cueWords: number;
   /** Countdown, in seconds (0 to 10). */
   countdown: number;
   /** Prompt 4, "Follow my voice": how the app decides the line was said. */
@@ -150,6 +155,7 @@ export const DEFAULT_SETTINGS: PlaybackSettings = {
   paragraphPlays: 1,
   chapterPlays: 1,
   speed: 1.0,
+  cueWords: 0,
   countdown: 3,
   howItChecks: 'finish',
   strictness: 'normal',
@@ -321,6 +327,10 @@ export class PlaybackEngine {
   private activeSpeak: { cancel(): void } | null = null;
   private itemTimerId: number | null = null;
   private itemRetried = false;
+  /** Cue me: whole-piece words / spoken words, so gaps still fit the line. */
+  private itemCueScale = 1;
+  /** Cue me: this play reads the whole piece (a Repeat or a missed line). */
+  private speakFull = false;
   /** Increments on every speak call, so events from a superseded speak are
    * ignored even within the same run (e.g. after a cancel-and-retry). */
   private speakAttempt = 0;
@@ -548,6 +558,8 @@ export class PlaybackEngine {
       return;
     }
     this.interrupt();
+    // Cue me: asking for the line again means the cue was not enough.
+    this.speakFull = true;
     this.state = 'speaking';
     this.startCurrentUnit();
     this.publish();
@@ -766,6 +778,7 @@ export class PlaybackEngine {
     }
     this.speakStartMs = null;
     this.itemRetried = false;
+    this.speakFull = false;
     this.stopListening();
   }
 
@@ -840,14 +853,22 @@ export class PlaybackEngine {
     const attempt = ++this.speakAttempt;
     this.currentText = text;
     this.speakStartMs = this.clock.now();
-    const timeoutMs = itemTimeoutMs(countWordsOf(text), this.settings.speed);
+    // Cue me: the voice gets only the opening words; the published text stays
+    // the whole piece, because that is what the user has to say.
+    const spoken =
+      this.settings.mode === 'echo' && this.settings.cueWords > 0 && !this.speakFull
+        ? cueTextOf(text, this.settings.cueWords)
+        : text;
+    this.itemCueScale =
+      spoken === text ? 1 : countWordsOf(text) / Math.max(1, countWordsOf(spoken));
+    const timeoutMs = itemTimeoutMs(countWordsOf(spoken), this.settings.speed);
     this.itemTimerId = this.clock.setTimeout(() => {
       if (run !== this.runId || attempt !== this.speakAttempt) return;
       this.onItemTimeout();
     }, timeoutMs);
     let settled = false;
     this.activeSpeak = this.speaker.speak(
-      text,
+      spoken,
       { voiceId: this.settings.voiceId, speed: this.settings.speed },
       {
         onStart: () => {
@@ -883,7 +904,7 @@ export class PlaybackEngine {
     // measuring against 0 would produce an absurd gap length.
     const measured = Math.max(0, this.clock.now() - (this.speakStartMs ?? this.clock.now()));
     this.speakStartMs = null;
-    this.unitMeasuredMs += measured;
+    this.unitMeasuredMs += measured * this.itemCueScale;
     this.itemRetried = false;
 
     if (this.settings.mode === 'shadow') {
@@ -944,7 +965,7 @@ export class PlaybackEngine {
       this.publish();
       return;
     }
-    this.onError(new Error('the voice did not finish this line in time'));
+    this.onError(new Error('The voice did not finish this line in time.'));
   }
 
   private onError(e: Error): void {
@@ -1294,6 +1315,7 @@ export class PlaybackEngine {
     }
     // Replays follow the Repeat semantics: the same unit, same play number.
     this.interrupt();
+    this.speakFull = true;
     this.listenAutoReplay = true;
     this.position = this.unitStartOf(pos);
     this.state = 'speaking';
@@ -1389,6 +1411,7 @@ export class PlaybackEngine {
    * play counts apply immediately.
    */
   private onUnitComplete(): void {
+    this.speakFull = false;
     const pos = this.position;
     if (pos === null) return;
     if (this.settings.mode === 'shadow') {
@@ -1947,6 +1970,21 @@ export class PlaybackEngine {
     const snapshot = this.getSnapshot();
     for (const listener of [...this.listeners]) listener(snapshot);
   }
+}
+
+/**
+ * Cue me: the opening `words` words of a piece, or the whole piece when no
+ * more than one word would be left over. Always a prefix of `text`, so word
+ * positions reported by the voice still line up with the line on screen.
+ */
+export function cueTextOf(text: string, words: number): string {
+  if (words <= 0 || countWordsOf(text) <= words + 1) return text;
+  let seen = 0;
+  for (const match of text.matchAll(/\S+/g)) {
+    if (/[\p{L}\p{N}]/u.test(match[0])) seen += 1;
+    if (seen === words) return text.slice(0, match.index + match[0].length);
+  }
+  return text;
 }
 
 function countWordsOf(text: string): number {

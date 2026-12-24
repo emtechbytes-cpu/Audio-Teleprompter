@@ -14,9 +14,7 @@ Local-first by design:
 
 ## Status
 
-Version 1 (build prompts 1–5): playback engine, follow-my-voice listening,
-saved script library, presets, phone support (installable, offline), help page.
-**Not published online yet** — see *Going online* below.
+Working app, used locally. **Not published online yet** — see *Going online* below.
 
 ## Requirements
 
@@ -39,17 +37,12 @@ npm run build      # typecheck + production build into dist/
 npm run preview    # serve the production build locally
 ```
 
-Extra pages (not linked from the main UI):
-
-- `/debug` — the playback/engine test page (also reachable via `?page=debug`).
-- `/recognisers.html` — standalone browser-capability test page.
-
 ## Test it on your phone (before going online)
 
 The microphone, the screen wake lock, and the installable/offline features all
 require a **secure context** (HTTPS, or `localhost` over HTTP). Over a plain
 `http://<ip>` address the app still works for editing scripts, the library,
-presets, the prompter and speech — but not the mic, wake lock or PWA install.
+setups, the prompter and speech — but not the mic, wake lock or PWA install.
 
 Three ways to test on a phone, quickest first:
 
@@ -94,30 +87,92 @@ pushed to a `gh-pages` branch or via a GitHub Actions workflow. The build is
 fully static and uses relative paths, so it works from `/<repo>/` as well as a
 custom domain root.
 
-## Features (version 1)
+## Features
 
-- **Script library** — create, open, rename, duplicate, delete (with undo),
-  autosave while typing, save when the page is hidden or closed. Per-script
-  settings and last position, with *Continue* / *Start over* when reopening.
-- **Export / import** — all scripts and settings to one JSON file; import
-  analyses conflicts first and never overwrites silently.
-- **Presets** — four built-ins (*Repeat after me*, *Follow my voice*,
-  *Two takes*, *Speak along*) plus your own saved presets.
-- **Phone support** — installable PWA, works offline after the first visit,
-  screen wake lock (with a fallback hint when unsupported), clean pause when
-  the app is backgrounded or a call interrupts (waits for you to press
-  *Resume*), notch/home-bar safe areas, no double-tap zoom on controls.
-- **Updates** — when a new version is available the app offers to update; it
-  never reloads by itself during a session.
-- **Help page** — Echo vs Shadow, mic setup for *Follow my voice*, using the
-  prompter on a second device, earbud volume guidance.
+Four ways to work, one tap each:
+
+- **Repeat after me** — hear a line, then say it in a timed gap.
+- **Follow my voice** — it listens and only moves on once you have said the line.
+- **Cue me** — hear only the first few words, then say the whole line. Repeat
+  reads the full line if you go blank.
+- **Speak along** — it reads without gaps and you talk with it.
+
+Two kinds of voice:
+
+- **The computer's own voices**, ready at once.
+- **VoiceStudio voices**, including your own cloned voice, recorded before you
+  film. See *Use a VoiceStudio voice* below.
+
+While you film:
+
+- One large line, sized to fill the space, with each word lit as it is spoken.
+- The whole screen is framed in orange when it is your turn, so you can tell
+  without reading.
+- Repeat, back, next, redo and jump by button, key or presentation clicker.
+- Optional sound cues, and spoken commands ("repeat that", "go back", "skip
+  this line", "pause") when *Follow my voice* is checking your words.
+- If the browser skips a line without speaking it, the app tries again, then
+  stops and says so. It never runs through the script in silence.
+- Optional take log with a sync beep, good/bad marks and CSV export.
+
+Before and after:
+
+- **Lines view** — see how the script will be split, hear any line, and start
+  from it. A script you left part-way offers *Continue from line N*.
+- **Wrap-up** — how long it took, which lines gave you trouble, and a button to
+  practise only those lines.
+- **Script library** — create, rename, duplicate, delete (with undo), autosave,
+  open a text file, and export/import everything as one JSON file. Import never
+  overwrites silently.
+- **Setups** — save your own settings under a name and reuse them.
+- **Phone support** — installable, opens offline after the first visit, keeps
+  the screen awake, and pauses cleanly if a call interrupts.
+- **Updates** — offered, never forced, and never during a session.
+
+## Use a VoiceStudio voice
+
+[VoiceStudio](https://github.com/debpalash/VoiceStudio) is a separate, free
+program for this computer. Everything stays on the computer.
+
+1. Open VoiceStudio and wait until it is ready.
+2. In the teleprompter: *Voice and all settings* → *Connect VoiceStudio* →
+   choose a voice.
+3. Press **Prepare voice**. Every line is recorded once and kept in this
+   browser. After an edit, only the changed lines are recorded.
+4. Film. VoiceStudio can be closed. Changing the reading speed needs no new
+   recording. In *Lines*, *Record again* asks for a different reading of a line.
+
+A line that has not been recorded is read by the computer voice.
+
+**If VoiceStudio does not allow the page:** it only answers addresses on its
+list. Put this in `%USERPROFILE%\.config\omnivoice\env` (one line, ending with the
+address you open the teleprompter at), then restart VoiceStudio:
+
+```
+OMNIVOICE_ALLOWED_ORIGINS=http://localhost:3901,http://127.0.0.1:3901,tauri://localhost,http://tauri.localhost,app://voicestudio,http://localhost:5199
+```
+
+**Good to know:**
+
+- Give VoiceStudio a clear 3 to 10 second voice sample and its exact words. With
+  a much longer sample it needs an extra speech-to-text model and may refuse.
+- It needs a free graphics card (about 6 GB). On the processor alone a line can
+  take minutes.
+- Recordings belong to one browser on one device. They do not travel with an
+  exported script, and a phone cannot reach VoiceStudio on the computer.
+- After changing the voice or engine inside VoiceStudio, use *Record this script
+  again* in Settings.
+- VoiceStudio does not report when each word is spoken, so the word highlight is
+  spread evenly over the recording.
+- Its default voice model is listed as non-commercial. Check the licence of the
+  model you use before relying on it for paid work.
 
 ## Does "Follow my voice" work offline?
 
-- **Echo mode (speech)** works offline when your device has on-device voices
+- **Everything except word checking** works offline when your device has on-device voices
   (most Android devices and recent iOS/macOS do). Some system voices are
   cloud-based and need a connection.
-- **Follow my voice** downloads the Whisper model from Hugging Face on first
+- **Follow my voice** with *I say the right words* downloads the Whisper model from Hugging Face on first
   use — that first use needs internet. Afterwards the model is cached by the
   browser, so it should work offline; this was not verified end-to-end offline
   in testing, so check it on your device before relying on it.
@@ -128,11 +183,15 @@ custom domain root.
   verified at a server root on localhost.
 - iPhone Safari and Android Chrome checklists are written for you to run —
   the developer testing here used a desktop Chromium build.
+- Spoken commands and word checking are unit-tested, but have not been tried
+  with a real voice in this version.
+- Chrome's speech can get stuck and stop speaking on every page. The app
+  detects this and says so. In testing it cleared by itself after a few
+  minutes; closing Chrome completely and reopening it is worth trying.
 - Bluetooth earbud first-word clipping could not be tested here.
 - The production build warns about chunks >500 kB (the on-demand Whisper
-  runtime); it loads only when you first enable *Follow my voice*.
+  runtime); it loads only when you first turn on word checking.
 
 ## Roadmap
 
-- Prompt 6 — better audio and earbud controls.
-- Prompt 7 — optional take log, exported as CSV for your video editor.
+- Prompt 6 — better audio (more natural voices) and earbud controls.

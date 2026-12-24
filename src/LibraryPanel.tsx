@@ -7,10 +7,12 @@
  * here decides import conflicts silently: every conflict gets an explicit
  * choice, and anything left undecided is skipped.
  */
-import { useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import type { ConflictResolution, ImportAnalysis, ImportReport } from './library';
 import { describeImportPlan } from './library';
 import type { LibraryStore } from './libraryStore';
+import Sheet from './Sheet';
+import Icon from './icons';
 
 export interface LibraryPanelProps {
   store: LibraryStore;
@@ -113,14 +115,8 @@ export default function LibraryPanel({
   };
 
   return (
-    <div className="library-overlay" role="dialog" aria-modal="true" aria-label="Saved scripts">
-      <div className="library-panel">
-        <div className="library-header">
-          <h2>Saved scripts</h2>
-          <button type="button" className="link-btn" onClick={onClose}>
-            Close
-          </button>
-        </div>
+    <Sheet title="My scripts" onClose={onClose}>
+      <div className="library">
 
         {saveProblem !== null && (
           <p className="notice notice-warning" role="alert">
@@ -251,12 +247,17 @@ export default function LibraryPanel({
                         className="library-name"
                         onClick={() => onOpen(script.id)}
                       >
-                        {script.name}
-                        {script.id === activeScriptId ? ' (open)' : ''}
+                        <span>
+                          {script.name}
+                          {script.id === activeScriptId ? ' (open)' : ''}
+                        </span>
                         <span className="hint">
-                          {' '}
                           {wordCount(script.text)} words ·{' '}
-                          {new Date(script.updatedAt).toLocaleString()}
+                          {new Date(script.updatedAt).toLocaleDateString(undefined, {
+                            day: 'numeric',
+                            month: 'short',
+                            year: 'numeric',
+                          })}
                         </span>
                       </button>
                     )}
@@ -292,7 +293,8 @@ export default function LibraryPanel({
             )}
 
             <div className="library-footer">
-              <button type="button" className="btn btn-accent" onClick={handleNew}>
+              <button type="button" className="btn btn-solid" onClick={handleNew}>
+                <Icon name="plus" />
                 New script
               </button>
               <button type="button" className="btn" onClick={handleExport}>
@@ -320,7 +322,7 @@ export default function LibraryPanel({
           </>
         )}
       </div>
-    </div>
+    </Sheet>
   );
 }
 
@@ -334,12 +336,14 @@ function ResolutionPicker({
   copyLabel: string;
 }) {
   const current = value ?? 'skip';
+  // Each conflict needs its own radio group, or choosing in one clears another.
+  const group = useId();
   return (
     <span className="resolution-picker">
       <label>
         <input
           type="radio"
-          name="resolution"
+          name={group}
           checked={current === 'replace'}
           onChange={() => onChange('replace')}
         />{' '}
@@ -348,7 +352,7 @@ function ResolutionPicker({
       <label>
         <input
           type="radio"
-          name="resolution"
+          name={group}
           checked={current === 'keep-both'}
           onChange={() => onChange('keep-both')}
         />{' '}
@@ -357,7 +361,7 @@ function ResolutionPicker({
       <label>
         <input
           type="radio"
-          name="resolution"
+          name={group}
           checked={current === 'skip'}
           onChange={() => onChange('skip')}
         />{' '}

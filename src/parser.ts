@@ -78,7 +78,8 @@ export function normalizeLineEndings(text: string): string {
 }
 
 export function removeDirections(text: string): string {
-  return text.replace(DIRECTION_RE, ' ');
+  // A direction before punctuation ("there [wave].") must not leave a gap.
+  return text.replace(/\s*\[[^[\]]*\](?=[.,;:!?])/g, '').replace(DIRECTION_RE, ' ');
 }
 
 export function collapseWhitespace(text: string): string {
