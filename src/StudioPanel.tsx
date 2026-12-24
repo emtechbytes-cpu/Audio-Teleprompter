@@ -32,6 +32,8 @@ export interface StudioVoicesProps {
   origin: string;
   /** What the sample is doing, e.g. "Making a sample…". */
   note: string | null;
+  /** On the phone: voices arrive with scripts, and nothing can be recorded. */
+  away?: boolean;
   onConnect(): void;
   onChoose(voiceId: string): void;
   onRecordAgain(): void;
@@ -43,10 +45,15 @@ export function StudioVoices(props: StudioVoicesProps) {
   const { studio, selected } = props;
   const [confirming, setConfirming] = useState(false);
   const connecting = studio.connection === 'connecting';
+  const away = props.away === true;
+  if (away && studio.voices.length === 0 && studio.saved === 0) return null;
   return (
     <div className="field studio-voices">
       <h4>VoiceStudio voices</h4>
-      {studio.voices.length === 0 ? (
+      {away && (
+        <p className="hint">These come with the scripts you send from your computer.</p>
+      )}
+      {away && studio.voices.length === 0 ? null : studio.voices.length === 0 ? (
         <p className="hint">
           {studio.connection === 'connected'
             ? 'VoiceStudio has no saved voices yet. Add one there, then refresh.'
@@ -76,16 +83,18 @@ export function StudioVoices(props: StudioVoicesProps) {
         </p>
       )}
       {studio.trouble !== null && <StudioProblemText trouble={studio.trouble} origin={props.origin} />}
-      <div className="button-row">
-        <button type="button" className="btn" disabled={connecting} onClick={props.onConnect}>
-          {connecting ? 'Connecting…' : studio.voices.length > 0 ? 'Refresh voices' : 'Connect VoiceStudio'}
-        </button>
-        {studio.voiceName !== null && studio.total > 0 && studio.missing === 0 && (
-          <button type="button" className="btn" disabled={studio.job !== null} onClick={props.onRecordAgain}>
-            Record this script again
+      {!away && (
+        <div className="button-row">
+          <button type="button" className="btn" disabled={connecting} onClick={props.onConnect}>
+            {connecting ? 'Connecting…' : studio.voices.length > 0 ? 'Refresh voices' : 'Connect VoiceStudio'}
           </button>
-        )}
-      </div>
+          {studio.voiceName !== null && studio.total > 0 && studio.missing === 0 && (
+            <button type="button" className="btn" disabled={studio.job !== null} onClick={props.onRecordAgain}>
+              Record this script again
+            </button>
+          )}
+        </div>
+      )}
       {studio.saved > 0 &&
         (confirming ? (
           <div className="button-row">
@@ -137,15 +146,65 @@ function JobNote({ job }: { job: NonNullable<StudioState['job']> }) {
   return <p className="hint">{jobNote(job, Math.max(now, job.lineStartedAt))}</p>;
 }
 
-/** Above Start, only while a VoiceStudio voice still has lines to record. */
+/**
+ * Above Start, for a VoiceStudio voice: record what is missing; once every
+ * line is there, take it to the phone, or on the phone into a pocket.
+ */
 export function PrepareBar(props: {
   studio: StudioState;
   origin: string;
+  /** On the phone, away from VoiceStudio. */
+  away?: boolean;
   onPrepare(): void;
   onCancel(): void;
+  /** Present when a phone can be reached. */
+  onSendToPhone?(): void;
+  /** Present on a phone. */
+  onPocketMode?(): void;
 }) {
   const { job, missing, total, voiceName, trouble } = props.studio;
-  if (voiceName === null || (missing === 0 && job === null)) return null;
+  if (voiceName === null || total === 0 || props.studio.checking === true) return null;
+  if (missing === 0 && job === null) {
+    const { onPocketMode, onSendToPhone } = props;
+    if (onPocketMode === undefined && onSendToPhone === undefined) return null;
+    return (
+      <div className="prepare-bar">
+        <p className="prepare-text">
+          <strong>Every line is recorded.</strong>{' '}
+          <span className="hint">
+            {onPocketMode !== undefined ? 'Play it with the phone locked.' : 'Take it with you on your phone.'}
+          </span>
+        </p>
+        {onPocketMode !== undefined ? (
+          <button type="button" className="btn btn-solid" onClick={onPocketMode}>
+            <Icon name="ear" />
+            Pocket mode
+          </button>
+        ) : (
+          <button type="button" className="btn" onClick={onSendToPhone}>
+            <Icon name="phone" />
+            Send to phone
+          </button>
+        )}
+      </div>
+    );
+  }
+  if (props.away === true) {
+    return (
+      <div className="prepare-bar">
+        <p className="prepare-text">
+          <strong>
+            {missing === total ? 'No line has' : missing === 1 ? 'One line has no' : `${missing} lines have no`}{' '}
+            {missing === total ? 'a recording for these settings.' : 'recording for these settings.'}
+          </strong>{' '}
+          <span className="hint">
+            The phone’s own voice reads {missing === 1 ? 'it' : 'them'}. For Pocket mode, make the change
+            on your computer and send the script again.
+          </span>
+        </p>
+      </div>
+    );
+  }
   return (
     <div className="prepare-bar">
       <div className="prepare-text">

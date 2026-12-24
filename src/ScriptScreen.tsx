@@ -48,6 +48,16 @@ export interface ScriptScreenProps {
   origin: string;
   onPrepare(): void;
   onCancelPrepare(): void;
+  /** On the phone: nothing can be recorded here. */
+  away?: boolean;
+  /** Present when this computer can reach a phone. */
+  onSendToPhone?(): void;
+  /** Present on a phone. */
+  onPocketMode?(): void;
+  /** A script that has just come from the computer, or a problem with one. */
+  phoneNote?: { text: string; problem: boolean } | null;
+  /** Opened in Safari on an iPhone, not from the Home Screen. */
+  safariTab?: boolean;
   /** Ask VoiceStudio for a different reading of one line. */
   onRecordLineAgain(pieces: string[]): void;
   /** What a line being heard or recorded is doing, or null. */
@@ -260,7 +270,7 @@ export default function ScriptScreen(props: ScriptScreenProps) {
                                   )}
                                 </span>
                               </button>
-                              {studio.voiceName !== null && (
+                              {studio.voiceName !== null && props.away !== true && (
                                 <button
                                   type="button"
                                   className="btn btn-small btn-quiet line-start"
@@ -376,8 +386,11 @@ export default function ScriptScreen(props: ScriptScreenProps) {
         <PrepareBar
           studio={studio}
           origin={props.origin}
+          away={props.away}
           onPrepare={props.onPrepare}
           onCancel={props.onCancelPrepare}
+          onSendToPhone={props.onSendToPhone}
+          onPocketMode={props.onPocketMode}
         />
         <p className="dock-stats">
           <span>
@@ -425,6 +438,20 @@ function Notices(props: ScriptScreenProps & { noVoices: boolean }) {
   const onlineOnly = props.voices.length > 0 && props.voices.every((v) => !v.localService);
   return (
     <div className="notices">
+      {props.phoneNote !== undefined && props.phoneNote !== null && (
+        <p
+          className={props.phoneNote.problem ? 'notice' : 'notice notice-news'}
+          role={props.phoneNote.problem ? 'alert' : 'status'}
+        >
+          {props.phoneNote.text}
+        </p>
+      )}
+      {props.away === true && props.safariTab === true && (
+        <p className="notice notice-news">
+          <strong>Add this app to your Home Screen.</strong> Tap Share, then “Add to Home Screen”, and
+          open it from there. Safari keeps its scripts apart from the Home Screen app.
+        </p>
+      )}
       {props.storageProblemMessage !== null && (
         <p className="notice" role="alert">
           <strong>Saving is not working.</strong> {props.storageProblemMessage} Your text stays on

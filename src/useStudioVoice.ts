@@ -27,6 +27,8 @@ export interface StudioState {
   /** Lines this script needs with the current settings. */
   total: number;
   missing: number;
+  /** Still looking at which lines are recorded; `missing` means nothing yet. */
+  checking?: boolean;
   /** Set while recording. */
   job: { done: number; total: number; startedAt: number; lineStartedAt: number } | null;
   /** All recordings kept in this browser, for every script and voice. */
@@ -67,6 +69,7 @@ export function useStudioVoice(voiceId: string | undefined, texts: string[]) {
   const [connection, setConnection] = useState<StudioState['connection']>('unknown');
   const [trouble, setTrouble] = useState<StudioTrouble | null>(null);
   const [known, setKnown] = useState<ReadonlySet<string>>(new Set());
+  const [checking, setChecking] = useState(true);
   const [job, setJob] = useState<StudioState['job']>(null);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -76,6 +79,7 @@ export function useStudioVoice(voiceId: string | undefined, texts: string[]) {
     } catch {
       // Private windows can refuse storage; every line then counts as missing.
     }
+    setChecking(false);
   }, [store]);
 
   useEffect(() => {
@@ -182,6 +186,23 @@ export function useStudioVoice(voiceId: string | undefined, texts: string[]) {
     await refreshKnown();
   }, [cancel, refreshKnown, store]);
 
+  /** A voice whose recordings arrived from the computer. */
+  const adopt = useCallback(
+    async (voice: StudioVoice): Promise<void> => {
+      setVoices((old) => {
+        const next = [...old.filter((v) => v.voiceId !== voice.voiceId), voice];
+        try {
+          localStorage.setItem(VOICES_KEY, JSON.stringify(next));
+        } catch {
+          // Only its name is lost.
+        }
+        return next;
+      });
+      await refreshKnown();
+    },
+    [refreshKnown],
+  );
+
   const state: StudioState = {
     voices,
     connection,
@@ -192,8 +213,9 @@ export function useStudioVoice(voiceId: string | undefined, texts: string[]) {
         : (voices.find((v) => v.voiceId === chosen)?.name ?? 'VoiceStudio voice'),
     total: chosen === null ? 0 : texts.length,
     missing: missingTexts.length,
+    checking,
     job,
     saved: known.size,
   };
-  return { state, store, connect, prepare, cancel, ensure, deleteAll };
+  return { state, store, connect, prepare, cancel, ensure, deleteAll, adopt };
 }

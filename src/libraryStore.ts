@@ -256,6 +256,36 @@ export class LibraryStore {
     return copy;
   }
 
+  /**
+   * A script sent from the computer. It keeps its id, so sending it again
+   * replaces it here; `keepCopy` first saves this device's own version.
+   */
+  receiveScript(
+    incoming: Pick<StoredScript, 'id' | 'name' | 'text' | 'settings'>,
+    keepCopy: boolean,
+  ): StoredScript {
+    const now = this.deps.now();
+    const existing = this.getScript(incoming.id);
+    if (existing !== null && keepCopy) {
+      const copy = this.duplicateScript(existing.id);
+      if (copy !== null) copy.name = `${existing.name} (edited on this phone)`;
+    }
+    const script: StoredScript = {
+      id: incoming.id,
+      name: incoming.name.trim() === '' ? 'Untitled script' : incoming.name.trim(),
+      text: incoming.text,
+      settings: { ...incoming.settings },
+      // The saved place only means something in the same text.
+      lastPosition: existing?.text === incoming.text ? existing.lastPosition : null,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
+    if (existing === null) this.data.scripts.push(script);
+    else this.data.scripts[this.data.scripts.indexOf(existing)] = script;
+    this.markDirty();
+    return script;
+  }
+
   /** Deletes and remembers the script so undoDelete can put it back. */
   deleteScript(id: string): StoredScript | null {
     const index = this.data.scripts.findIndex((script) => script.id === id);

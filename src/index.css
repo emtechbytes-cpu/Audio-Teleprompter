@@ -460,6 +460,10 @@ input[type='range']::-moz-range-thumb {
   border-radius: var(--radius);
 }
 
+.notice-news {
+  border-color: var(--line);
+}
+
 .studio-main {
   flex: 1;
   display: grid;
@@ -789,6 +793,61 @@ progress::-webkit-progress-value {
 
 progress::-moz-progress-bar {
   background: var(--text);
+}
+
+/* ---- send to phone ---- */
+
+.phone-sheet {
+  display: grid;
+  gap: 24px;
+}
+
+.phone-status {
+  margin: 0;
+  font-size: 1.1rem;
+}
+
+.phone-first {
+  display: grid;
+  gap: 14px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+
+.phone-first h3 {
+  margin: 0;
+}
+
+.phone-first-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 24px;
+}
+
+.phone-first ol {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding-left: 1.3em;
+}
+
+.phone-qr {
+  flex: none;
+  width: 184px;
+  height: 184px;
+  border-radius: 8px;
+}
+
+.phone-link-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin: 0;
+}
+
+.phone-sheet code {
+  overflow-wrap: anywhere;
 }
 
 /* ---- the dock: Start is always in reach ---- */
@@ -1165,6 +1224,79 @@ progress::-moz-progress-bar {
 
 .stage-more-controls .btn:hover:not(:disabled) {
   color: var(--text);
+}
+
+/* ---- pocket mode, before the first tap ---- */
+
+.pocket-guide {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: grid;
+  align-content: center;
+  gap: clamp(14px, 3vh, 28px);
+  width: min(100%, 560px);
+  margin: 0 auto;
+  padding: 12px 24px;
+}
+
+.pocket-guide h1,
+.pocket-guide p {
+  margin: 0;
+}
+
+.pocket-steps {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding-left: 1.3em;
+  font-size: 1.25rem;
+  font-weight: 600;
+}
+
+.pocket-presses {
+  display: grid;
+  margin: 0;
+  border-top: 1px solid var(--line);
+}
+
+.pocket-presses > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.pocket-presses dt {
+  color: var(--muted);
+}
+
+.pocket-presses dd {
+  margin: 0;
+  font-weight: 600;
+  text-align: right;
+}
+
+.pocket-go {
+  display: grid;
+  gap: 10px;
+  width: min(100%, 560px);
+  margin: 0 auto;
+  padding: 12px 24px 18px;
+}
+
+.pocket-go p {
+  margin: 0;
+}
+
+.pocket-go .btn {
+  min-height: 64px;
+}
+
+.pocket-go .btn-start {
+  flex: 1;
+  max-width: none;
 }
 
 /* ---- wrap-up ---- */
@@ -1927,6 +2059,7 @@ kbd {
     min-height: 48px;
   }
 
+  .stage-stop,
   .stage-place,
   .stage-left,
   .stage-tools {
@@ -2004,6 +2137,35 @@ kbd {
     font-size: 0.82rem;
     line-height: 1.2;
     white-space: normal;
+  }
+}
+
+@media (max-width: 720px) {
+  .phone-first-row {
+    flex-direction: column;
+  }
+}
+
+@media (max-height: 480px) {
+  .pocket-guide {
+    grid-template-columns: 1fr 1fr;
+    align-content: start;
+    width: min(100%, 860px);
+  }
+
+  .pocket-guide > .hint {
+    display: none;
+  }
+
+  .pocket-go {
+    grid-template-columns: 1fr auto;
+    align-items: center;
+    width: min(100%, 860px);
+    padding: 6px 24px 10px;
+  }
+
+  .pocket-go .btn {
+    min-height: 52px;
   }
 }
 

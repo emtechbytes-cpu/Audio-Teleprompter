@@ -26,7 +26,7 @@ export const CUE_NOTES: Record<CueKind, ReadonlyArray<readonly [number, number, 
     [1175, 0.24, 0.24],
   ],
 };
-const CUE_PEAK = 0.05;
+export const CUE_PEAK = 0.05;
 
 export interface TonePlayer {
   /** Call from a user gesture so the context is allowed to make sound. */
@@ -49,11 +49,11 @@ export interface TonePlayer {
 
 export type AudioContextFactory = () => AudioContext | null;
 
-const BEEP_HZ = 880;
-const BEEP_SECONDS = 0.09;
-const BEEP_PEAK = 0.06;
-const HUM_HZ = 110;
-const HUM_GAIN = 0.004;
+export const BEEP_HZ = 880;
+export const BEEP_SECONDS = 0.09;
+export const BEEP_PEAK = 0.06;
+export const HUM_HZ = 110;
+export const HUM_GAIN = 0.004;
 const FADE_SECONDS = 0.05;
 
 function defaultFactory(): AudioContext | null {

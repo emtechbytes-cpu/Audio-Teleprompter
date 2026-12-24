@@ -21,12 +21,12 @@ export interface TidyClip {
   ms: number;
 }
 
-interface Pcm {
+export interface Pcm {
   samples: Float32Array;
   rate: number;
 }
 
-function readWav(buffer: ArrayBuffer): Pcm {
+export function readWav(buffer: ArrayBuffer): Pcm {
   const view = new DataView(buffer);
   const tag = (at: number): string =>
     String.fromCharCode(...new Uint8Array(buffer, at, 4));
@@ -77,14 +77,15 @@ function readWav(buffer: ArrayBuffer): Pcm {
   throw new Error('The recording is in a sound format this app cannot read.');
 }
 
-export function writeWav(samples: Float32Array, rate: number): ArrayBuffer {
-  const out = new ArrayBuffer(44 + samples.length * 2);
+/** The 44 bytes in front of 16-bit mono sound. */
+export function wavHeader(sampleCount: number, rate: number): ArrayBuffer {
+  const out = new ArrayBuffer(44);
   const view = new DataView(out);
   const text = (at: number, value: string): void => {
     for (let i = 0; i < value.length; i++) view.setUint8(at + i, value.charCodeAt(i));
   };
   text(0, 'RIFF');
-  view.setUint32(4, 36 + samples.length * 2, true);
+  view.setUint32(4, 36 + sampleCount * 2, true);
   text(8, 'WAVEfmt ');
   view.setUint32(16, 16, true);
   view.setUint16(20, 1, true);
@@ -94,7 +95,14 @@ export function writeWav(samples: Float32Array, rate: number): ArrayBuffer {
   view.setUint16(32, 2, true);
   view.setUint16(34, 16, true);
   text(36, 'data');
-  view.setUint32(40, samples.length * 2, true);
+  view.setUint32(40, sampleCount * 2, true);
+  return out;
+}
+
+export function writeWav(samples: Float32Array, rate: number): ArrayBuffer {
+  const out = new ArrayBuffer(44 + samples.length * 2);
+  new Uint8Array(out).set(new Uint8Array(wavHeader(samples.length, rate)));
+  const view = new DataView(out);
   for (let i = 0; i < samples.length; i++) {
     const s = Math.max(-1, Math.min(1, samples[i]));
     view.setInt16(44 + i * 2, Math.round(s * 0x7fff), true);

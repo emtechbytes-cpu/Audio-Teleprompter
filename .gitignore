@@ -3,3 +3,5 @@ dist
 *.local
 .DS_Store
 npm-debug.log*
+# Scripts and voice recordings waiting for the phone: private, never committed
+.phone-link/

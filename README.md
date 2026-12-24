@@ -37,6 +37,48 @@ npm run build      # typecheck + production build into dist/
 npm run preview    # serve the production build locally
 ```
 
+## Use it on your iPhone
+
+The phone gets its own copy of the app and of your recorded lines, so it plays
+them with the screen locked and without the computer.
+
+On the computer, once:
+
+1. `npm run build` (the phone gets the built app; run it again after changing
+   the code).
+2. `tailscale serve --bg --https=10443 http://127.0.0.1:5210`
+
+Then, with `npm run dev` running:
+
+1. Prepare a script with a VoiceStudio voice and press **Send to phone**.
+2. First time only: switch on Tailscale on the iPhone, scan the code, and in
+   Safari choose *Share* → *Add to Home Screen*. Always open it from there;
+   Safari and the Home Screen app keep separate scripts.
+3. Open the app on the phone. The script arrives by itself.
+4. Choose **Pocket mode**, press Start, lock the phone.
+
+| Earbuds | Lock screen | What it does |
+|---|---|---|
+| One press | Play / pause | Pause, or say the line again and carry on. After the last line: another take |
+| Two presses | Next | Next line |
+| Three presses | Previous | Say the line again; straight after it starts, go one line back |
+
+How it works, and what to know:
+
+- **Who can reach it.** Only devices signed in to your own Tailscale. The part
+  shared with the phone can only be read, never written to. To stop sharing:
+  `tailscale serve --https=10443 off`.
+- **Where scripts wait.** The last 20 sent scripts and their recordings are in
+  `.phone-link/` in this folder. Git ignores it. Delete it whenever you like.
+- **One track.** A locked iPhone stops a page's timers, so the whole session,
+  gaps and cues included, is made into one sound file before you start.
+- **Pause keeps playing silence** for up to 20 minutes. A Home Screen app that
+  really stops can no longer be resumed from the lock screen or the earbuds.
+- **Changes on the phone.** Speed, gaps and pauses can be changed there. A
+  change to the words, the mode or the split needs new recordings: make it on the computer
+  and send the script again. A version you edited on the phone is kept as a copy.
+- **Length.** Up to about 40 minutes at normal speed.
+
 ## Test it on your phone (before going online)
 
 The microphone, the screen wake lock, and the installable/offline features all
@@ -53,11 +95,9 @@ Three ways to test on a phone, quickest first:
    `chrome://flags/#unsafely-treat-insecure-origin-as-secure`, add that exact
    origin, relaunch Chrome. (No equivalent flag on iOS Safari.)
 
-2. **Tailscale Serve (full HTTPS, any phone).** If Tailscale is installed on
-   this PC and the phone, `tailscale serve --bg 5173` publishes the dev server
-   at `https://<machine-name>.<tailnet>.ts.net` with a valid certificate —
-   everything works, including mic, wake lock, install and offline. Check
-   `tailscale status` first; this needs no third-party hosting.
+2. **Tailscale Serve (full HTTPS, any phone).** See *Use it on your iPhone*
+   above. It serves the built app with a valid certificate, so the mic, wake
+   lock, install and offline use all work, with no third-party hosting.
 
 3. **Deploy to a free HTTPS host** (see below), then just open the URL on the
    phone and use *Add to Home Screen* / *Install app*.
@@ -125,6 +165,8 @@ Before and after:
   open a text file, and export/import everything as one JSON file. Import never
   overwrites silently.
 - **Setups** — save your own settings under a name and reuse them.
+- **Pocket mode** — on the phone, with the screen locked and your earbuds as the
+  remote. See *Use it on your iPhone* above.
 - **Phone support** — installable, opens offline after the first visit, keeps
   the screen awake, and pauses cleanly if a call interrupts.
 - **Updates** — offered, never forced, and never during a session.
@@ -159,7 +201,7 @@ OMNIVOICE_ALLOWED_ORIGINS=http://localhost:3901,http://127.0.0.1:3901,tauri://lo
 - It needs a free graphics card (about 6 GB). On the processor alone a line can
   take minutes.
 - Recordings belong to one browser on one device. They do not travel with an
-  exported script, and a phone cannot reach VoiceStudio on the computer.
+  exported script. *Send to phone* takes them along.
 - After changing the voice or engine inside VoiceStudio, use *Record this script
   again* in Settings.
 - VoiceStudio does not report when each word is spoken, so the word highlight is
@@ -181,6 +223,9 @@ OMNIVOICE_ALLOWED_ORIGINS=http://localhost:3901,http://127.0.0.1:3901,tauri://lo
 
 - Sub-path hosting (e.g. `user.github.io/repo/`) is designed for but was only
   verified at a server root on localhost.
+- Pocket mode on a real, locked iPhone with real earbuds has not been tried by
+  the developer. The timing, the buttons and the offline copy were tested in
+  desktop Chrome.
 - iPhone Safari and Android Chrome checklists are written for you to run —
   the developer testing here used a desktop Chromium build.
 - Spoken commands and word checking are unit-tested, but have not been tried
@@ -192,6 +237,3 @@ OMNIVOICE_ALLOWED_ORIGINS=http://localhost:3901,http://127.0.0.1:3901,tauri://lo
 - The production build warns about chunks >500 kB (the on-demand Whisper
   runtime); it loads only when you first turn on word checking.
 
-## Roadmap
-
-- Prompt 6 — better audio (more natural voices) and earbud controls.

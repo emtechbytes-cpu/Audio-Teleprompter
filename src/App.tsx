@@ -46,6 +46,14 @@ import { textsToPrepare } from './prepare';
 import { StudioError, isStudioVoice } from './studioApi';
 import { createStudioSpeaker } from './studioSpeaker';
 import { useStudioVoice } from './useStudioVoice';
+import PocketScreen from './PocketScreen';
+import { buildPocketTrack } from './pocketTrack';
+import PhoneSheet from './PhoneSheet';
+import { PhoneInbox } from './phoneInbox';
+import { readLink, sendToPhone } from './sendToPhone';
+import { clipKey } from './clipStore';
+import type { Clip } from './clipStore';
+import { isAway, isPlainSafariTab } from './device';
 import type { Preferences } from './preferences';
 // Prompt 7: the optional take log. Off by default; nothing below runs while
 // it is off, so existing behaviour is unchanged.
@@ -172,9 +180,15 @@ function errorText(e: unknown): string {
 
 /** This page's address, for VoiceStudio's list of allowed pages. */
 const PAGE_ORIGIN = typeof window === 'undefined' ? '' : window.location.origin;
+/** On the phone: VoiceStudio is out of reach, but scripts can arrive. */
+const AWAY = typeof window !== 'undefined' && isAway(window.location.hostname);
+const TOUCH_DEVICE =
+  typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches === true;
+const INBOX_EVERY_MS = 5000;
+const NOTE_MS = 10_000;
 
 /** Screens the container can show. 'help' is the in-app help page (Prompt 5). */
-type ScreenName = 'script' | 'prompter' | 'help';
+type ScreenName = 'script' | 'prompter' | 'help' | 'pocket';
 
 /**
  * Adapters from the real service-worker objects to the small interfaces in
@@ -352,6 +366,25 @@ export default function App() {
   const studioReady = studio.state.voiceName !== null && studio.state.missing === 0;
   const [hearNote, setHearNote] = useState<string | null>(null);
   const studioSpeakerRef = useRef<Speaker | null>(null);
+
+  // --- the phone --------------------------------------------------------------
+
+  const [canReachPhone, setCanReachPhone] = useState(false);
+  const [phoneOpen, setPhoneOpen] = useState(false);
+  const [phoneNote, setPhoneNote] = useState<{ text: string; problem: boolean } | null>(null);
+  const inboxRef = useRef<PhoneInbox | null>(null);
+
+  // Only the copy that runs on the user's own computer has a phone link.
+  useEffect(() => {
+    if (AWAY) return;
+    let gone = false;
+    void readLink().then((link) => {
+      if (!gone) setCanReachPhone(link !== null);
+    });
+    return () => {
+      gone = true;
+    };
+  }, []);
 
   const speechSupported =
     typeof window !== 'undefined' && typeof window.speechSynthesis !== 'undefined';
@@ -1006,6 +1039,84 @@ export default function App() {
     loadScript(store.createScript('Untitled script'));
   };
 
+  /** Pocket mode takes over the sound: nothing else may hold it. */
+  const handlePocketMode = (): void => {
+    previewRef.current?.cancel();
+    previewRef.current = null;
+    setStartError(null);
+    disposeSession();
+    discardTakeLog();
+    listenerRef.current?.close();
+    setMicStatus('off');
+    toneRef.current?.dispose();
+    toneRef.current = null;
+    beepRef.current?.dispose();
+    beepRef.current = null;
+    setScreen('pocket');
+  };
+
+  const makePocketTrack = async (): ReturnType<typeof buildPocketTrack> => {
+    const parsed = parseScript(scriptText);
+    const { voiceId } = settings;
+    const clips = new Map<string, Clip>();
+    for (const text of voiceId === undefined ? [] : textsToPrepare(parsed, settings)) {
+      const clip = await studio.store.get(clipKey(voiceId ?? '', text));
+      if (clip !== undefined) clips.set(text, clip);
+    }
+    return buildPocketTrack(
+      parsed,
+      settings,
+      {
+        speed: settings.speed,
+        countdown: settings.countdown,
+        cues: preferences.cues,
+        hum: preferences.keepAwake,
+      },
+      {
+        clipMs: (text) => clips.get(text)?.ms,
+        clipAudio: async (text) => {
+          const clip = clips.get(text);
+          if (clip === undefined) throw new Error('A recording is missing. Send the script again.');
+          return clip.blob.arrayBuffer();
+        },
+      },
+    );
+  };
+
+  const handleSendToPhone = (): Promise<number> => {
+    const script = activeScriptId === null ? null : store.getScript(activeScriptId);
+    if (script === null) return Promise.reject(new Error('Save this script first.'));
+    const { id, name, text } = script;
+    return sendToPhone(
+      { id, name, text, settings },
+      scriptTexts,
+      studio.state.voiceName ?? '',
+      studio.store,
+    );
+  };
+
+  /** Runs while the script screen is open on the phone. */
+  const checkInbox = async (): Promise<void> => {
+    inboxRef.current ??= new PhoneInbox({
+      get: (path) => fetch(new URL(path, document.baseURI), { cache: 'no-store' }),
+      clips: studio.store,
+      library: store,
+      memory: browserTinyStore(),
+      now: () => Date.now(),
+    });
+    try {
+      const arrival = await inboxRef.current.check();
+      if (arrival === null) return;
+      if (arrival.voice !== null) await studio.adopt(arrival.voice);
+      setPhoneNote({ text: `“${arrival.script.name}” has arrived from your computer.`, problem: false });
+      // Without this the phone may clear the recordings when it is short of room.
+      void navigator.storage?.persist?.().catch(() => false);
+      if (latestRef.current.onScriptScreen) loadScript(arrival.script);
+    } catch (e) {
+      setPhoneNote({ text: errorText(e), problem: true });
+    }
+  };
+
   /** A dropped or picked text file becomes a new script; nothing is replaced. */
   const handleOpenFile = async (file: File): Promise<void> => {
     setStartError(null);
@@ -1102,7 +1213,7 @@ export default function App() {
         },
       );
     };
-    if (!isStudioVoice(voiceId)) {
+    if (!isStudioVoice(voiceId) || AWAY) {
       speakFrom(0);
       return;
     }
@@ -1133,7 +1244,8 @@ export default function App() {
 
   const handleChooseVoice = (voiceId: string | undefined): void => {
     updateSettings({ voiceId });
-    hear([PREVIEW_TEXT], voiceId);
+    // The phone has no recording of the sample sentence.
+    if (!(AWAY && isStudioVoice(voiceId))) hear([PREVIEW_TEXT], voiceId);
   };
 
   // --- Prompt 7: control handlers (used by both keys and buttons) ----------
@@ -1302,12 +1414,39 @@ export default function App() {
     onKeyDown: handleKeyDown,
     onCommand: handleSpokenCommand,
     voiceCommands: preferences.voiceCommands,
+    onScriptScreen: screen === 'script' && !hasSession,
+    checkInbox,
   });
   latestRef.current = {
     onKeyDown: handleKeyDown,
     onCommand: handleSpokenCommand,
     voiceCommands: preferences.voiceCommands,
+    onScriptScreen: screen === 'script' && !hasSession,
+    checkInbox,
   };
+
+  // On the phone, look for scripts from the computer, but never during a
+  // session and only while the app is being looked at.
+  const watchInbox = AWAY && !import.meta.env.DEV && screen === 'script' && !hasSession;
+  useEffect(() => {
+    if (!watchInbox) return;
+    const look = (): void => {
+      if (document.visibilityState === 'visible') void latestRef.current.checkInbox();
+    };
+    look();
+    const id = window.setInterval(look, INBOX_EVERY_MS);
+    document.addEventListener('visibilitychange', look);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', look);
+    };
+  }, [watchInbox]);
+
+  useEffect(() => {
+    if (phoneNote === null) return;
+    const id = window.setTimeout(() => setPhoneNote(null), NOTE_MS);
+    return () => window.clearTimeout(id);
+  }, [phoneNote]);
 
   useEffect(() => {
     if (screen !== 'prompter') return;
@@ -1601,6 +1740,23 @@ export default function App() {
     return <HelpScreen onBack={() => setScreen('script')} />;
   }
 
+  if (screen === 'pocket') {
+    return (
+      <PocketScreen
+        scriptName={activeScript?.name ?? 'My script'}
+        lastPosition={activeScript?.lastPosition ?? null}
+        makeTrack={makePocketTrack}
+        onPlace={(lastPosition) => {
+          if (activeScriptId !== null) store.updateScript(activeScriptId, { lastPosition });
+        }}
+        onClose={() => {
+          store.flush();
+          setScreen('script');
+        }}
+      />
+    );
+  }
+
   if (screen === 'prompter' && snapshot !== null) {
     return (
       <>
@@ -1692,6 +1848,11 @@ export default function App() {
         origin={PAGE_ORIGIN}
         onPrepare={() => void studio.prepare()}
         onCancelPrepare={studio.cancel}
+        away={AWAY}
+        onSendToPhone={canReachPhone ? () => setPhoneOpen(true) : undefined}
+        onPocketMode={AWAY || (TOUCH_DEVICE && !canReachPhone) ? handlePocketMode : undefined}
+        phoneNote={phoneNote}
+        safariTab={AWAY && isPlainSafariTab()}
         onRecordLineAgain={(pieces) => hear(pieces, settings.voiceId, true)}
         hearNote={hearNote}
         onOpenFile={(file) => void handleOpenFile(file)}
@@ -1719,6 +1880,7 @@ export default function App() {
             studio: studio.state,
             origin: PAGE_ORIGIN,
             note: hearNote,
+            away: AWAY,
             onConnect: () => void studio.connect(),
             onChoose: handleChooseVoice,
             onRecordAgain: () => void studio.prepare(true),
@@ -1736,6 +1898,14 @@ export default function App() {
           beepRoutingAvailable={beepRoutingAvailable}
           wakeLockUnsupported={wakeLockUnsupported}
           onClose={() => setSettingsOpen(false)}
+        />
+      )}
+      {phoneOpen && activeScriptId !== null && (
+        <PhoneSheet
+          scriptId={activeScriptId}
+          scriptName={activeScript?.name ?? 'My script'}
+          send={handleSendToPhone}
+          onClose={() => setPhoneOpen(false)}
         />
       )}
       {libraryOpen && (

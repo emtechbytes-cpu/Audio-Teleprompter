@@ -78,6 +78,23 @@ export function HelpScreen({ onBack }: { onBack(): void }) {
       </section>
 
       <section>
+        <h2>On your phone, in your pocket</h2>
+        <p>
+          Once every line is recorded, press “Send to phone”. The first time, it shows a code to scan
+          and how to put the app on your Home Screen. After that, sent scripts appear on the phone when
+          you open the app there. They play without this computer and without internet.
+        </p>
+        <p>
+          Then choose Pocket mode on the phone, press Start and lock it. Your earbuds control it: one
+          press pauses or carries on, two go to the next line, three say the line again. After the last
+          line, one press starts another take.
+        </p>
+        <p>
+          Pocket mode uses timed gaps. It does not listen, so Follow my voice becomes Repeat after me.
+        </p>
+      </section>
+
+      <section>
         <h2>Follow my voice</h2>
         <p>
           Use an earpiece, so the microphone hears you and not the app. A Bluetooth headset's own

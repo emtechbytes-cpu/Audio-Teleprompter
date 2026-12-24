@@ -209,7 +209,8 @@ Handle these and test on real devices:
 - The browser's own speech pause and resume are unreliable. Do not use them; cancel and replay.
 - Bluetooth earbuds can sleep during silence and clip the first syllable afterwards.
 - Screen wake lock, offline use and installing need HTTPS (localhost is exempt). A phone opening http://<computer's IP> will not have them.
-- Locked-screen playback and earbud buttons are not reliable with browser voices. Do not promise them until real audio files are used.
+- Locked-screen playback and earbud buttons are not reliable with browser voices. Only Pocket mode (section 12), which plays recordings, offers them.
+- On iPhones a locked page's timers and Web Audio stop, but one playing audio element carries on. A Home Screen app that is paused for more than a few seconds may not be resumable from the lock screen (WebKit bug 243258), so Pocket mode never really pauses. Registering seek actions replaces next/previous on the lock screen with 10-second skips.
 - The microphone needs HTTPS on phones, like screen wake lock (localhost is exempt). A phone opening http://<computer's IP> cannot use Follow my voice.
 - A Bluetooth headset microphone usually lowers the sound quality the user hears. Let the user choose the microphone and warn them.
 - "Check my words" uses on-device Whisper (Prompt 4 Part C). The first use downloads the model once (about 80 MB for the default size) from the Hugging Face CDN and the browser caches it; after that it works offline. The one-time download needs the network.
@@ -249,3 +250,22 @@ After a session:
 - The log lives in memory in this tab only. It is not saved across reloads, is not uploaded, and a new session (or loading another script) discards an unfinished one.
 - CSV columns, in order: time_s, text, chapter, paragraph, sentence, play, origin, outcome, mark. Time is seconds to one decimal (0.1 s). Fields containing commas, quotes or line breaks are quoted per RFC 4180, with quotes doubled. The filename is take-log-YYYY-MM-DD.csv.
 - Only CSV is offered for now. Before adding another format, ask which video editor the user uses and check what it can import.
+
+## 12. Phone and Pocket mode
+
+Pocket mode plays a script with the phone locked. It needs a recording of every speech item (section 4), so it is offered only when none is missing.
+
+- The whole session is one sound file, made when Pocket mode opens: countdown, voice, gaps, pauses, cues and the earbud tone. Its timing comes from running the playback engine with a pretend clock and the lengths of the recordings, never from a second copy of the rules. Follow my voice becomes a "Match my line" gap.
+- Silent parts are written longer or shorter by the reading speed, because the speed is applied at playback.
+- Start is one tap and runs the countdown. "From line N" uses the script's saved place, and Pocket mode saves its place in the same way.
+- One earbud press, or Play/Pause on the lock screen: pause, or say the current line again and carry on. Next: the next line, leaving out repeats. Previous: say the line again; within 1.5 s of its start, the line before. During the countdown only pause works.
+- Pause plays a quiet stretch at the end of the file in a loop, for at most 20 minutes. After the last line the same loop waits, and one press starts again from line 1 with the countdown.
+- A pause the user did not ask for (a call, earbuds taken out) counts as a pause. Nothing is read out until the user asks.
+- In Cue me, saying the line again repeats the cue, not the whole line.
+
+Send to phone:
+
+- `phone-link.ts` is a Vite plugin for the dev server. The app's own page on localhost puts a script with its recordings in `.phone-link/`. A second server on 127.0.0.1:5210 gives the phone the built app and those scripts. It only answers GET, and only for localhost or this computer's Tailscale name. Share it with `tailscale serve`, never with `funnel`.
+- The phone asks for new scripts only while the script screen is visible and no session is running. A script keeps its id, so sending it again replaces it; a version edited on the phone is kept as a copy.
+- On the phone nothing is recorded and VoiceStudio is never contacted. Lines without a recording are read by the phone's own voice in the normal prompter.
+- The phone's app opens from its saved copy when the computer does not answer within 2.5 s.

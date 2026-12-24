@@ -14,7 +14,10 @@
  * offline prompter, which uses the browser's own voices.
  */
 
-const SHELL_CACHE = 'audio-teleprompter-shell-v2';
+const SHELL_CACHE = 'audio-teleprompter-shell-v3';
+/* The phone loads the app from the user's computer. With that computer off,
+ * a request can hang for a minute, so a saved copy is shown after this long. */
+const WAIT_FOR_NETWORK_MS = 2500;
 const SHELL_URLS = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './maskable-icon-512.png'];
 
 /*
@@ -71,6 +74,26 @@ function isCacheable(response) {
   return response !== undefined && response.ok && response.type === 'basic';
 }
 
+/* The newest page when it comes quickly, else the saved one. */
+async function openPage(event, request) {
+  const cache = await caches.open(SHELL_CACHE);
+  const fresh = fetch(request).then(async (response) => {
+    if (isCacheable(response)) await cache.put(request, response.clone());
+    return response;
+  });
+  // A late answer still refreshes the saved copy for next time.
+  event.waitUntil(fresh.catch(() => undefined));
+  const saved =
+    (await cache.match(request)) ||
+    (await cache.match('./index.html')) ||
+    (await cache.match('./'));
+  if (!saved) {
+    return fresh.catch(() => new Response('Offline', { status: 503, statusText: 'Offline' }));
+  }
+  const late = new Promise((resolve) => setTimeout(() => resolve(saved), WAIT_FOR_NETWORK_MS));
+  return Promise.race([fresh.catch(() => saved), late]);
+}
+
 self.addEventListener('fetch', (event) => {
   const request = event.request;
   if (request.method !== 'GET') return;
@@ -78,27 +101,11 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return; // let the model CDN through
 
+  // Scripts sent to the phone: always fresh, and kept by the app itself.
+  if (url.pathname.startsWith(new URL('phone/', self.registration.scope).pathname)) return;
+
   if (request.mode === 'navigate') {
-    event.respondWith(
-      (async () => {
-        try {
-          const fresh = await fetch(request);
-          if (isCacheable(fresh)) {
-            const cache = await caches.open(SHELL_CACHE);
-            await cache.put(request, fresh.clone());
-          }
-          return fresh;
-        } catch {
-          const cache = await caches.open(SHELL_CACHE);
-          return (
-            (await cache.match(request)) ||
-            (await cache.match('./index.html')) ||
-            (await cache.match('./')) ||
-            new Response('Offline', { status: 503, statusText: 'Offline' })
-          );
-        }
-      })(),
-    );
+    event.respondWith(openPage(event, request));
     return;
   }
 
