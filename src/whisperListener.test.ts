@@ -5,8 +5,8 @@
  * environment.
  */
 import { describe, expect, it } from 'vitest';
-import { WhisperListener, WHISPER_MODEL, WHISPER_DEVICE } from './whisperListener';
-import type { Transcriber, WhisperDeps, WhisperDevice } from './whisperListener';
+import { WhisperListener } from './whisperListener';
+import type { Transcriber, WhisperDeps } from './whisperListener';
 import type { AnalyserLike, AudioCapture, OpenAnalyser } from './browserListener';
 import type { ListenerHandlers } from './engine';
 import { matchLine } from './wordMatch';
@@ -126,7 +126,8 @@ interface WhisperFake {
   stream: FakeStream;
   /** Scripted transcripts, consumed in order by each transcriber call. */
   transcripts: string[];
-  loaded: Array<{ modelId: string; device: WhisperDevice }>;
+  /** Every load of the model, and every time it was closed. */
+  loaded: string[];
   resampled: Array<{ length: number; fromRate: number }>;
   latencies: number[];
   transcribeCalls: number;
@@ -168,8 +169,10 @@ function makeWhisperEnv(): WhisperFake {
     scheduleFrame: (fn) => scheduler.schedule(fn),
     cancelFrame: (id) => scheduler.cancel(id),
     enumerateDevices: async () => [],
-    loadTranscriber: async (modelId: string, device: WhisperDevice) => {
-      env.loaded.push({ modelId, device });
+    keepModel: true,
+    releaseTranscriber: () => env.loaded.push('closed'),
+    loadTranscriber: async () => {
+      env.loaded.push('loaded');
       if (env.failLoad !== null) throw new Error(env.failLoad);
       let call = 0;
       const transcriber: Transcriber = async () => {
@@ -253,7 +256,7 @@ describe('WhisperListener', () => {
     await flush();
     expect(handlers.log).toEqual(['start', 'end', 'words']);
     expect(handlers.words).toEqual([['the', 'quick', 'brown', 'fox', 'jumps']]);
-    expect(env.loaded).toEqual([{ modelId: WHISPER_MODEL, device: WHISPER_DEVICE }]);
+    expect(env.loaded).toEqual(['loaded']);
     expect(env.transcribeCalls).toBe(1);
     // Resampled at the microphone's rate, to 16 kHz.
     expect(env.resampled.length).toBe(1);
@@ -455,6 +458,34 @@ describe('WhisperListener', () => {
     release();
     await flush();
     expect(handlers.words[0]).toEqual(['hello', 'there']);
+  });
+
+  it('on a phone, holds the model only while a session runs', async () => {
+    const env = makeWhisperEnv();
+    env.deps.keepModel = false;
+    const listener = await openWhisper(env, true);
+    await flush();
+    expect(env.loaded).not.toContain('loaded'); // the microphone alone loads nothing
+    env.loaded.length = 0;
+    listener.warmUp();
+    listener.listen('Hello there.', recordHandlers()).stop();
+    expect(env.loaded).toEqual(['loaded']);
+    listener.rest();
+    listener.warmUp();
+    listener.close();
+    expect(env.loaded).toEqual(['loaded', 'closed', 'loaded', 'closed']);
+  });
+
+  it('asks for the model again after recognition failed', async () => {
+    const env = makeWhisperEnv();
+    env.failTranscribe = true;
+    const listener = await openWhisper(env, true);
+    env.analyser.levels = BURST_LEVELS;
+    listener.listen('Hello there.', recordHandlers());
+    pumpFrames(env, BURST_LEVELS.length);
+    await flush();
+    listener.listen('Hello there.', recordHandlers());
+    expect(env.loaded).toEqual(['loaded', 'loaded']);
   });
 
   it('a running session keeps the mode it started with', async () => {

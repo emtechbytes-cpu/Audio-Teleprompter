@@ -8,7 +8,7 @@
  * onWords(). The engine still makes every decision on its injected Clock —
  * this module only recognises.
  *
- * The model (Whisper, via Transformers.js) runs inside the browser tab:
+ * The model (Whisper, via Transformers.js) runs in a worker of this page:
  * audio never leaves the device and it works offline after a one-time
  * download. Nothing is recorded or stored; the only buffer is the RAM
  * utterance being recognised, cleared when the take is done.
@@ -23,12 +23,17 @@ import type { ListenerHandlers } from './engine';
 /** A loaded recogniser: 16 kHz mono samples in, text out. */
 export type Transcriber = (audio: Float32Array) => Promise<{ text: string }>;
 
-/** Where the model runs. App's loader falls back to wasm when webgpu fails. */
-export type WhisperDevice = 'webgpu' | 'wasm';
-
 export interface WhisperDeps extends BrowserListenerDeps {
-  /** Load the recogniser model. Tests inject a fake; App loads Transformers.js. */
-  loadTranscriber(modelId: string, device: WhisperDevice): Promise<Transcriber>;
+  /** Load the recogniser model. Tests inject a fake; App uses whisperApi.ts. */
+  loadTranscriber(): Promise<Transcriber>;
+  /** Close the recogniser and give its memory back. */
+  releaseTranscriber(): void;
+  /**
+   * Keep the model in memory between sessions (computers). Without it (phones)
+   * the model is there only while a session runs, so it never shares the
+   * memory with the voice that records lines.
+   */
+  keepModel: boolean;
   /** Resample microphone-rate samples to the 16 kHz Whisper expects. */
   resample16k(samples: Float32Array, fromRate: number): Promise<Float32Array>;
   /** The microphone AudioContext's sample rate. */
@@ -36,15 +41,6 @@ export interface WhisperDeps extends BrowserListenerDeps {
   /** End-of-speech -> words latency in ms, for the Part C delay report. */
   reportLatency?(ms: number): void;
 }
-
-/**
- * The model the app loads. The user's accent test decides tiny/base/small;
- * base is the middle ground and the current default.
- */
-export const WHISPER_MODEL = 'onnx-community/whisper-base.en';
-
-/** Prefer the GPU; the loader in App.tsx falls back to WASM when it is absent. */
-export const WHISPER_DEVICE: WhisperDevice = 'webgpu';
 
 function nowMs(): number {
   return typeof performance !== 'undefined' && typeof performance.now === 'function'
@@ -64,7 +60,6 @@ function tokenise(text: string): string[] {
  */
 export class WhisperListener extends BrowserListener {
   private readonly whisper: WhisperDeps;
-  private readonly modelId: string;
   private wordsMode = false;
   private modelPromise: Promise<Transcriber> | null = null;
   private modelFailure: string | null = null;
@@ -89,10 +84,9 @@ export class WhisperListener extends BrowserListener {
   // not again when the burst transcription hits the same failure.
   private sessionReported = false;
 
-  constructor(deps: WhisperDeps, modelId: string = WHISPER_MODEL) {
+  constructor(deps: WhisperDeps) {
     super(deps);
     this.whisper = deps;
-    this.modelId = modelId;
   }
 
   /** True when "Check my words" is on. */
@@ -101,13 +95,25 @@ export class WhisperListener extends BrowserListener {
   }
 
   /**
-   * Turn word checking on or off (a settings change). Turning it on warms the
-   * model up in the background so the first line is not delayed by the
-   * download. A running session keeps the mode it started with.
+   * Turn word checking on or off (a settings change). Where the model may stay
+   * in memory, turning it on also loads it, so the first line is not delayed.
+   * A running session keeps the mode it started with.
    */
   setWordsMode(on: boolean): void {
     this.wordsMode = on;
-    if (on) void this.loadModel().catch(() => undefined);
+    if (this.whisper.keepModel) this.warmUp();
+  }
+
+  /** Load the model now, if word checking is on: a session is starting. */
+  warmUp(): void {
+    if (this.wordsMode) void this.loadModel().catch(() => undefined);
+  }
+
+  /** The session is over: give the model's memory back where it is scarce. */
+  rest(): void {
+    if (this.whisper.keepModel) return;
+    this.modelPromise = null;
+    this.whisper.releaseTranscriber();
   }
 
   listen(_expectedText: string, handlers: ListenerHandlers): { stop(): void } {
@@ -179,22 +185,24 @@ export class WhisperListener extends BrowserListener {
     this.sampleSink = null;
     this.activeHandlers = null;
     this.resetAudioState();
+    this.rest();
     super.close();
   }
 
   private loadModel(): Promise<Transcriber> {
     if (this.modelPromise !== null) return this.modelPromise;
-    this.modelPromise = this.whisper
-      .loadTranscriber(this.modelId, WHISPER_DEVICE)
+    const loading = this.whisper
+      .loadTranscriber()
       .catch((e: unknown) => {
-        this.modelPromise = null; // allow a retry on the next line
+        if (this.modelPromise === loading) this.modelPromise = null; // allow a retry on the next line
         this.modelFailure =
           e instanceof Error && e.message.trim() !== ''
             ? e.message.trim()
             : 'The recogniser failed to load.';
         throw e;
       });
-    return this.modelPromise;
+    this.modelPromise = loading;
+    return loading;
   }
 
   /** Continuous microphone blocks while this listening session is live. */
@@ -291,6 +299,8 @@ export class WhisperListener extends BrowserListener {
           handlers.onWords([...this.sessionWords]);
         } catch {
           if (token !== this.queueToken || this.activeHandlers !== handlers) return;
+          // The recogniser may have crashed: Resume asks for it afresh.
+          this.modelPromise = null;
           handlers.onWordsPending?.(false);
           if (!this.sessionReported) {
             this.sessionReported = true;

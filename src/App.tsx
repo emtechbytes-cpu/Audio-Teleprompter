@@ -13,7 +13,9 @@ import type { Clock, EngineSnapshot, PlaybackSettings } from './engine';
 import { isBluetoothMic } from './browserListener';
 import { openMicCapture } from './micCapture';
 import { WhisperListener } from './whisperListener';
-import type { Transcriber, WhisperDeps, WhisperDevice } from './whisperListener';
+import type { WhisperDeps } from './whisperListener';
+import { createWhisper } from './whisperApi';
+import { whisperChoice } from './whisperModel';
 import { createTonePlayer } from './tone';
 import type { TonePlayer } from './tone';
 import { clampSettings } from './clamp';
@@ -70,60 +72,6 @@ import {
   writeTakeLogEnabled,
 } from './takeLog';
 import type { TakeEntry, TakeMark, TakeOrigin, TinyStore } from './takeLog';
-
-// --- Prompt 4 Part C: on-device recogniser loading --------------------------
-// Transformers.js is imported on demand: the app bundle stays small, and the
-// library — then the model, once per size — is only downloaded when the user
-// first turns on "Check my words". The model runs inside this tab; audio
-// never leaves the device and nothing is recorded or stored.
-type TransformersModule = typeof import('@huggingface/transformers');
-let transformersPromise: Promise<TransformersModule> | null = null;
-
-function loadTransformers(): Promise<TransformersModule> {
-  if (transformersPromise === null) {
-    transformersPromise = import('@huggingface/transformers');
-  }
-  return transformersPromise;
-}
-
-/** The slice of the ASR pipeline this app uses: audio in, text out. */
-type AsrCall = (audio: Float32Array, options: Record<string, unknown>) => Promise<unknown>;
-
-/**
- * Load a Whisper model, preferring the GPU and falling back to the CPU when
- * WebGPU is unavailable. The model downloads once from the Hugging Face CDN
- * and is cached by the browser; after that it runs fully offline.
- */
-export async function loadWhisper(modelId: string, device: WhisperDevice): Promise<Transcriber> {
-  const { pipeline } = await loadTransformers();
-  let asr: AsrCall;
-  try {
-    asr = (await pipeline('automatic-speech-recognition', modelId, { device })) as unknown as AsrCall;
-  } catch (e) {
-    if (device === 'wasm') throw e;
-    // WebGPU is unavailable or the model failed there: fall back to the CPU.
-    asr = (await pipeline('automatic-speech-recognition', modelId, {
-      device: 'wasm',
-    })) as unknown as AsrCall;
-  }
-  return async (audio: Float32Array): Promise<{ text: string }> => {
-    // Whisper-base.en is English-only and Transformers.js rejects language/task
-    // options for those models. The audio is already resampled to 16 kHz mono.
-    const out = await asr(audio, {});
-    const parts = Array.isArray(out) ? out : [out];
-    const text = parts
-      .map((part) => {
-        if (part !== null && typeof part === 'object' && 'text' in part) {
-          const value = (part as { text?: unknown }).text;
-          return typeof value === 'string' ? value : '';
-        }
-        return '';
-      })
-      .join(' ')
-      .trim();
-    return { text };
-  };
-}
 
 /** Resample microphone-rate samples to the 16 kHz Whisper expects. */
 async function resampleTo16k(samples: Float32Array, fromRate: number): Promise<Float32Array> {
@@ -351,7 +299,7 @@ export default function App() {
     () => textsToPrepare(parseScript(scriptText), settings),
     [scriptText, settings],
   );
-  const studio = useStudioVoice(voiceId, scriptTexts);
+  const studio = useStudioVoice(voiceId, scriptTexts, () => listenerRef.current?.rest());
   const [hearNote, setHearNote] = useState<string | null>(null);
   const studioSpeakerRef = useRef<StudioSpeaker | null>(null);
 
@@ -430,6 +378,7 @@ export default function App() {
 
   const getListener = (): WhisperListener => {
     if (listenerRef.current === null) {
+      const whisper = createWhisper(whisperChoice(TOUCH_DEVICE));
       const deps: WhisperDeps = {
         getUserMedia: (constraints) => navigator.mediaDevices.getUserMedia(constraints),
         openAnalyser: async (stream) => {
@@ -440,8 +389,10 @@ export default function App() {
         scheduleFrame: timerFramePump.scheduleFrame,
         cancelFrame: timerFramePump.cancelFrame,
         enumerateDevices: () => navigator.mediaDevices.enumerateDevices(),
-        // Part C: the recogniser side — loaded on demand, see loadWhisper.
-        loadTranscriber: (modelId, device) => loadWhisper(modelId, device),
+        // Part C: the recogniser side — loaded on demand.
+        loadTranscriber: () => whisper.load(),
+        releaseTranscriber: () => whisper.release(),
+        keepModel: !TOUCH_DEVICE,
         resample16k: (samples, fromRate) => resampleTo16k(samples, fromRate),
         sampleRate: () => micSampleRateRef.current,
       };
@@ -511,6 +462,14 @@ export default function App() {
     }
   };
 
+  /** Load the word checker, if this session needs it. */
+  const warmUpListener = (): void => {
+    if (settings.mode !== 'echo' || settings.gapType !== 'follow') return;
+    // A script opened since the microphone was turned on has its own setting.
+    getListener().setWordsMode(settings.howItChecks === 'words');
+    getListener().warmUp();
+  };
+
   const handleMicEnable = async (): Promise<void> => {
     await ensureMicOpen();
   };
@@ -567,6 +526,7 @@ export default function App() {
     selectedDeviceId: micDeviceId,
     checkStep: micCheckStep,
     checkResults: micCheckResults,
+    recogniserMegabytes: whisperChoice(TOUCH_DEVICE).megabytes,
   };
 
   /**
@@ -831,6 +791,7 @@ export default function App() {
       enabled: () => latestRef.current.voiceCommands,
       onCommand: (command) => latestRef.current.onCommand(command),
     });
+    warmUpListener();
     const engine = new PlaybackEngine(parsed, speaker, CLOCK, settings, listener);
     practiceRef.current = practiceLines !== undefined;
     statsRef.current = new SessionStats();
@@ -883,6 +844,9 @@ export default function App() {
     if (engineRef.current !== engine) return false;
     const after = engine.getSnapshot().state;
     if (after !== 'paused' && after !== 'error') return false;
+    // A line may have been recorded during the pause.
+    studio.release();
+    warmUpListener();
     prepareLogForResume();
     engine.resume();
     return true;
@@ -1525,7 +1489,10 @@ export default function App() {
 
     // Prompt 5: the session is over once the script has finished; let the
     // screen sleep again.
-    if (state === 'finished') wakeLockRef.current?.release();
+    if (state === 'finished') {
+      wakeLockRef.current?.release();
+      listenerRef.current?.rest();
+    }
 
     // Prompt 5: remember where playback stopped so opening this script
     // later can offer "Continue". The store debounces the actual write.

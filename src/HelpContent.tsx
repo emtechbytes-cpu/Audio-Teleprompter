@@ -104,8 +104,9 @@ export function HelpScreen({ onBack }: { onBack(): void }) {
         </p>
         <p>
           “I finish talking” reacts to sound only. “I say the right words” checks the words with a
-          recogniser that runs on this device. It is downloaded once (about 80 MB) and understands
-          English.
+          recogniser that runs on this device. It is downloaded once (up to 290 MB on a
+          computer, 40 MB on a phone) and understands English. Phones use a smaller recogniser, which
+          may miss more words.
         </p>
       </section>
 

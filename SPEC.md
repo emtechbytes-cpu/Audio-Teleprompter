@@ -55,7 +55,7 @@ The script screen offers four modes, each a small patch over the settings below.
 
 "Play each X" is the total number of plays, so 1 means no repeat.
 
-The six settings from "How it checks" down apply only when Gap type is Follow my voice. "Check my words" uses on-device Whisper (Transformers.js): the recogniser runs inside the browser tab, the first use downloads the model once (about 80 MB for the default size, cached by the browser), and after that it works offline. Nothing is recorded and audio never leaves the device.
+The six settings from "How it checks" down apply only when Gap type is Follow my voice. "Check my words" uses on-device Whisper (Transformers.js): the recogniser runs in a Web Worker of the page, the first use downloads the model once (up to 290 MB on a computer, about 40 MB on a phone, cached by the browser), and after that it works offline. Nothing is recorded and audio never leaves the device.
 
 Kokoro voices (`onnx-community/Kokoro-82M-v1.0-ONNX`, through `kokoro-js`) are made in a Web Worker in this browser, on any device. WebGPU uses the fp32 file (330 MB); without it, and on touch devices, the q8 file runs on the processor (100 MB). fp16 is not used: it gave NaN samples on WebGPU. If the graphics card fails or gives silence, the worker changes to the processor and remembers that. The download starts only when the user presses Prepare voice, never from tapping a voice. The worker is closed when a session starts, so it does not compete with the word checker. A stored voice that no longer exists (the browser voices were removed) is treated as Emma.
 
@@ -211,9 +211,10 @@ Handle these and test on real devices:
 - On iPhones a locked page's timers and Web Audio stop, but one playing audio element carries on. A Home Screen app that is paused for more than a few seconds may not be resumable from the lock screen (WebKit bug 243258), so Pocket mode never really pauses. Registering seek actions replaces next/previous on the lock screen with 10-second skips.
 - The microphone needs HTTPS on phones, like screen wake lock (localhost is exempt). A phone opening http://<computer's IP> cannot use Follow my voice.
 - A Bluetooth headset microphone usually lowers the sound quality the user hears. Let the user choose the microphone and warn them.
-- "Check my words" uses on-device Whisper (Prompt 4 Part C). The first use downloads the model once (about 80 MB for the default size) from the Hugging Face CDN and the browser caches it; after that it works offline. The one-time download needs the network.
-- The model prefers WebGPU and falls back to the CPU when WebGPU is absent. The CPU path downloads an extra runtime binary (about 27 MB) once, also cached.
-- Recognition accuracy with a real accent is untested until the user tries it. The app's model size is one constant (WHISPER_MODEL in src/whisperListener.ts).
+- "Check my words" uses on-device Whisper (Prompt 4 Part C). The first use downloads the model once (up to 290 MB on a computer, about 40 MB on a phone) from the Hugging Face CDN and the browser caches it; after that it works offline. The one-time download needs the network.
+- On touch devices the model is whisper-tiny.en (q8) on the CPU, never WebGPU: measured in desktop Chrome, base on WebGPU adds about 2.7 GB of memory and tiny on the CPU about 0.6 GB. There it is loaded at Start and closed at the end of the session, on Stop and for Pocket mode, so it is never in memory together with the Kokoro voice.
+- On computers the model prefers WebGPU and falls back to the CPU when WebGPU is absent. The CPU path downloads an extra runtime binary (about 27 MB) once, also cached.
+- Recognition accuracy with a real accent is untested until the user tries it. The models are chosen in src/whisperModel.ts.
 - The English-only model onnx-community/whisper-base.en must be called without language/task options: Transformers.js rejects those options on English-only Whisper models. The loader passes no options and resamples the audio to 16 kHz mono itself.
 - The built-in browser speech recognition API was not used: it varies by platform and some engines send audio online. The Listener interface keeps the recogniser swappable.
 - Follow my voice capture uses an AudioWorklet for continuous audio while the AnalyserNode still drives the level meter and speech start/end detection. AudioWorklet needs the same secure context as the microphone. The browser capture path was checked in Chrome; a full spoken run on a real phone microphone still needs the user's real-device test.

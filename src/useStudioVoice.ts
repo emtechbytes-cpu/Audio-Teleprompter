@@ -75,7 +75,8 @@ function rememberedVoices(): StudioVoice[] {
   }
 }
 
-export function useStudioVoice(voiceId: string, texts: string[]) {
+/** `beforeVoiceOpens` can free memory: a phone has room for one model. */
+export function useStudioVoice(voiceId: string, texts: string[], beforeVoiceOpens: () => void) {
   const storeRef = useRef<ClipStore | null>(null);
   if (storeRef.current === null) storeRef.current = createClipStore();
   const store = storeRef.current;
@@ -90,7 +91,9 @@ export function useStudioVoice(voiceId: string, texts: string[]) {
   const [download, setDownload] = useState<StudioState['download']>(null);
   const [kokoroNeeds, setKokoroNeeds] = useState<number | null>(null);
   const kokoroRef = useRef<Kokoro | null>(null);
-  const kokoro = (kokoroRef.current ??= createKokoro(setDownload));
+  const beforeRef = useRef(beforeVoiceOpens);
+  beforeRef.current = beforeVoiceOpens;
+  const kokoro = (kokoroRef.current ??= createKokoro(setDownload, () => beforeRef.current()));
 
   const checkDownload = useCallback(async (): Promise<number | null> => {
     const { megabytes } = await kokoro.needs();

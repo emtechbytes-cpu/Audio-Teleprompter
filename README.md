@@ -247,7 +247,10 @@ OMNIVOICE_ALLOWED_ORIGINS=http://localhost:3901,http://127.0.0.1:3901,tauri://lo
   the developer testing here used a desktop Chromium build.
 - Spoken commands and word checking are unit-tested, but have not been tried
   with a real voice in this version.
+- Phones use the smallest recogniser (`whisper-tiny.en`), because the one used on
+  computers adds about 2.7 GB of memory and closed the page on an iPhone. It is less
+  accurate, and the fix was measured in desktop Chrome, not on a phone.
 - Bluetooth earbud first-word clipping could not be tested here.
 - The production build warns about chunks >500 kB (the on-demand Whisper
-  runtime); it loads only when you first turn on word checking.
+  runtime); it loads only when word checking is used.
 

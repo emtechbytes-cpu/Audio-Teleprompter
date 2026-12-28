@@ -134,10 +134,13 @@ async function pickDevice(): Promise<KokoroDevice> {
   return adapter === null || adapter === undefined ? 'wasm' : 'webgpu';
 }
 
-export function createKokoro(onDownload: KokoroDeps['onDownload']): Kokoro {
+export function createKokoro(onDownload: KokoroDeps['onDownload'], beforeOpen: () => void): Kokoro {
   let device: Promise<KokoroDevice> | null = null;
   return new Kokoro({
-    makeWorker: () => new Worker(workerUrl, { type: 'module' }),
+    makeWorker: () => {
+      beforeOpen();
+      return new Worker(workerUrl, { type: 'module' });
+    },
     // The service worker keeps whatever this page fetches.
     keepWorker: () => void fetch(workerUrl).catch(() => undefined),
     isOnline: () => navigator.onLine,

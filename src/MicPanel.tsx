@@ -24,6 +24,8 @@ export interface MicSetupState {
   /** What to do right now while the test runs, or null when it is not. */
   checkStep: string | null;
   checkResults: MicCheckResult[];
+  /** The size of the download that word checking needs on this device. */
+  recogniserMegabytes?: number;
 }
 
 export default function MicPanel({
@@ -54,7 +56,7 @@ export default function MicPanel({
         onChange={(howItChecks) => onSettingsChange({ howItChecks })}
         hint={
           settings.howItChecks === 'words'
-            ? 'English only. Downloads a speech recogniser once (about 80 MB), then runs on this device. Your voice is never uploaded.'
+            ? `English only. Downloads a speech recogniser once (about ${mic?.recogniserMegabytes ?? 290} MB), then runs on this device. Your voice is never uploaded.`
             : 'Listens for the sound of your voice. Nothing is recorded or uploaded.'
         }
       />
