@@ -257,18 +257,19 @@ export class LibraryStore {
   }
 
   /**
-   * A script sent from the computer. It keeps its id, so sending it again
+   * A script sent from the computer, or by the page around this app. It keeps its id, so sending it again
    * replaces it here; `keepCopy` first saves this device's own version.
    */
   receiveScript(
     incoming: Pick<StoredScript, 'id' | 'name' | 'text' | 'settings'>,
     keepCopy: boolean,
+    copyNote = 'edited on this phone',
   ): StoredScript {
     const now = this.deps.now();
     const existing = this.getScript(incoming.id);
     if (existing !== null && keepCopy) {
       const copy = this.duplicateScript(existing.id);
-      if (copy !== null) copy.name = `${existing.name} (edited on this phone)`;
+      if (copy !== null) copy.name = `${existing.name} (${copyNote})`;
     }
     const script: StoredScript = {
       id: incoming.id,

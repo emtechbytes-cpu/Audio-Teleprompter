@@ -53,6 +53,7 @@ import { buildPocketTrack } from './pocketTrack';
 import PhoneSheet from './PhoneSheet';
 import { PhoneInbox } from './phoneInbox';
 import { readLink, sendToPhone } from './sendToPhone';
+import { READY, isEmbedded, readHandoff, takeHandoff } from './handoff';
 import { clipKey } from './clipStore';
 import type { Clip } from './clipStore';
 import { isAway, isPlainSafariTab } from './device';
@@ -121,6 +122,8 @@ const PAGE_ORIGIN = typeof window === 'undefined' ? '' : window.location.origin;
 /** On the phone: VoiceStudio is out of reach, but scripts can arrive. */
 const AWAY = typeof window !== 'undefined' && isAway(window.location.hostname);
 const SAFARI_TAB = isPlainSafariTab();
+/** Shown inside another app's page, which hands over the script. */
+const EMBEDDED = isEmbedded();
 const TOUCH_DEVICE =
   typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches === true;
 const INBOX_EVERY_MS = 5000;
@@ -1029,6 +1032,13 @@ export default function App() {
     }
   };
 
+  /** The page around this app handed over a script. Never during a session. */
+  const handleHandoff = (data: unknown): void => {
+    const incoming = readHandoff(data);
+    if (incoming === null || !latestRef.current.onScriptScreen) return;
+    loadScript(takeHandoff(incoming, store, browserTinyStore()));
+  };
+
   /** A dropped or picked text file becomes a new script; nothing is replaced. */
   const handleOpenFile = async (file: File): Promise<void> => {
     setStartError(null);
@@ -1344,6 +1354,7 @@ export default function App() {
     voiceCommands: preferences.voiceCommands,
     onScriptScreen: screen === 'script' && !hasSession,
     checkInbox,
+    onHandoff: handleHandoff,
   });
   latestRef.current = {
     onKeyDown: handleKeyDown,
@@ -1351,14 +1362,27 @@ export default function App() {
     voiceCommands: preferences.voiceCommands,
     onScriptScreen: screen === 'script' && !hasSession,
     checkInbox,
+    onHandoff: handleHandoff,
   };
+
+  // Listen first, then say so: the script is sent once, as the answer.
+  useEffect(() => {
+    if (!EMBEDDED) return;
+    const onMessage = (event: MessageEvent): void => {
+      if (event.origin !== window.location.origin || event.source !== window.parent) return;
+      latestRef.current.onHandoff(event.data);
+    };
+    window.addEventListener('message', onMessage);
+    window.parent.postMessage({ type: READY }, window.location.origin);
+    return () => window.removeEventListener('message', onMessage);
+  }, []);
 
   // On the phone, look for scripts from the computer, but never during a
   // session and only while the app is being looked at.
   // Not in a Safari tab: the script would land in Safari's storage, where the
   // Home Screen app cannot see it, and the computer would call it delivered.
   const watchInbox =
-    AWAY && !SAFARI_TAB && !import.meta.env.DEV && screen === 'script' && !hasSession;
+    AWAY && !EMBEDDED && !SAFARI_TAB && !import.meta.env.DEV && screen === 'script' && !hasSession;
   useEffect(() => {
     if (!watchInbox) return;
     const look = (): void => {
@@ -1600,7 +1624,8 @@ export default function App() {
   // Service worker: register for offline use and for update offers. The
   // banner only appears between sessions; updating never reloads mid-session.
   useEffect(() => {
-    if (!('serviceWorker' in navigator)) return;
+    // The page around this app always serves the newest copy.
+    if (EMBEDDED || !('serviceWorker' in navigator)) return;
     if (import.meta.env.DEV) {
       // The worker serves cached files first, which would show old code
       // during development. Remove one left behind by an earlier version.
@@ -1631,7 +1656,7 @@ export default function App() {
   // First run: seed the library with the example script so the app is never
   // empty and there is something to play immediately.
   useEffect(() => {
-    if (store.listScripts().length > 0) return;
+    if (EMBEDDED || store.listScripts().length > 0) return;
     const script = store.createScript('My first script', EXAMPLE_SCRIPT);
     setActiveScriptId(script.id);
     setScriptText(script.text);

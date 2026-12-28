@@ -81,6 +81,16 @@ How it works, and what to know:
   and send the script again. A version you edited on the phone is kept as a copy.
 - **Length.** Up to about 40 minutes at normal speed.
 
+## Use it inside ViralScript Pro
+
+ViralScript Pro's *Hear it* opens the built app (`dist/`) inside its own page and
+hands over the script (`src/handoff.ts`). Run `npm run build` here after a change.
+
+- A script keeps its entry: sending it again updates the text and keeps its
+  settings. A version edited here is kept as a copy before it is replaced.
+- Only a page at the same address can hand over a script.
+- *Send to phone* is not available there; it needs `npm run dev` here.
+
 ## Test it on your phone (before going online)
 
 The microphone, the screen wake lock, and the installable/offline features all
