@@ -4,15 +4,18 @@
  */
 import { initializeApp } from 'firebase/app';
 import {
+  EmailAuthProvider,
   GoogleAuthProvider,
   connectAuthEmulator,
   createUserWithEmailAndPassword,
   getAuth,
   onAuthStateChanged,
+  reauthenticateWithPopup,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updatePassword,
 } from 'firebase/auth';
 import {
   collection,
@@ -45,10 +48,19 @@ if (import.meta.env.VITE_FIREBASE_EMULATOR) {
 export interface Person {
   uid: string;
   email: string;
+  /** False for someone who has only ever used Google. */
+  hasPassword: boolean;
 }
 
 export const watchPerson = (onPerson: (person: Person | null) => void): (() => void) =>
-  onAuthStateChanged(auth, (user) => onPerson(user && { uid: user.uid, email: user.email ?? '' }));
+  onAuthStateChanged(auth, (user) => onPerson(
+      user && {
+        uid: user.uid,
+        email: user.email ?? '',
+        hasPassword: user.providerData.some((way) => way.providerId === EmailAuthProvider.PROVIDER_ID),
+      },
+    ),
+  );
 
 const MESSAGES: Record<string, string> = {
   'auth/invalid-credential': 'That email and password do not match. Check them, or reset the password.',
@@ -79,6 +91,19 @@ export const createAccount = async (email: string, password: string): Promise<vo
 export const logInWithGoogle = async (): Promise<void> => {
   await signInWithPopup(auth, new GoogleAuthProvider());
 };
+/** Give a Google account a password too: the same account, a second way in. */
+export async function addPassword(password: string): Promise<void> {
+  const user = auth.currentUser;
+  if (user === null) throw new Error('Nobody is logged in.');
+  try {
+    await updatePassword(user, password);
+  } catch (error) {
+    if (codeOf(error) !== 'auth/requires-recent-login') throw error;
+    // Logged in a while ago: Google asks once more who this is.
+    await reauthenticateWithPopup(user, new GoogleAuthProvider());
+    await updatePassword(user, password);
+  }
+}
 export const resetPassword = (email: string): Promise<void> => sendPasswordResetEmail(auth, email);
 export const logOut = (): Promise<void> => signOut(auth);
 

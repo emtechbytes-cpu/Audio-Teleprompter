@@ -19,6 +19,8 @@ export interface AccountState {
   /** 'unknown' until Firebase has answered. */
   login: 'out' | 'unknown' | 'in';
   email: string;
+  /** False for a Google account that cannot log in where Google is not offered. */
+  hasPassword: boolean;
   sync: SyncStatus;
   /** Something went wrong with logging in or out. */
   problem: string | null;
@@ -34,6 +36,7 @@ export interface AccountActions {
   createAccount(email: string, password: string): void;
   logInWithGoogle(): void;
   resetPassword(email: string): void;
+  addPassword(password: string): void;
   logOut(): void;
 }
 
@@ -56,7 +59,7 @@ export function useAccount(options: UseAccountOptions) {
   const missedRef = useRef(false);
   const [wanted, setWanted] = useState(() => (memory.getItem(PERSON_KEY) ?? '') !== '');
   const [person, setPerson] = useState<Person | null>(null);
-  const [state, setState] = useState<Omit<AccountState, 'email'>>({
+  const [state, setState] = useState<Omit<AccountState, 'email' | 'hasPassword'>>({
     login: wanted ? 'unknown' : 'out',
     sync: 'syncing',
     problem: null,
@@ -221,6 +224,11 @@ export function useAccount(options: UseAccountOptions) {
     logInWithGoogle: () => attempt((c) => c.logInWithGoogle()),
     resetPassword: (email) =>
       attempt((c) => c.resetPassword(email), 'If there is an account with that email, a link to set a new password is on its way.'),
+    addPassword: (password) =>
+      attempt(async (c) => {
+        await c.addPassword(password);
+        setPerson((old) => old && { ...old, hasPassword: true });
+      }, 'Your password is set. On your phone, log in with this email and that password.'),
     logOut: () =>
       attempt(async (c) => {
         const sync = syncRef.current;
@@ -236,7 +244,7 @@ export function useAccount(options: UseAccountOptions) {
   };
 
   return {
-    state: { ...state, email: person?.email ?? '' } satisfies AccountState,
+    state: { ...state, email: person?.email ?? '', hasPassword: person?.hasPassword ?? true } satisfies AccountState,
     actions,
     /** A script changed here. */
     changed: useCallback((): void => syncRef.current?.localChanged(), []),

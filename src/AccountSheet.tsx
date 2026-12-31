@@ -74,9 +74,10 @@ export function AccountBody({
           Log in with the same account on another device to find your scripts there. Voice recordings stay on each
           device, so press Prepare voice once on each.
         </p>
+        {!account.hasPassword && <SetPassword email={account.email} busy={account.busy} onSet={actions.addPassword} />}
         {messages}
         <button type="button" className="btn" disabled={account.busy} onClick={actions.logOut}>
-          {account.busy ? 'Logging out' : 'Log out'}
+          Log out
         </button>
         <p className="hint">Logging out takes your scripts off this device. They stay in your account.</p>
       </div>
@@ -97,6 +98,12 @@ export function AccountBody({
         <button type="button" className="btn" disabled={account.busy} onClick={actions.logInWithGoogle}>
           Continue with Google
         </button>
+      )}
+      {!google && (
+        <p className="hint">
+          Do you use Google on your computer? Log in there, open Account and set a password. Then use your Google
+          email and that password here.
+        </p>
       )}
       <div className="field">
         <label className="field-label" htmlFor="account-email">
@@ -145,6 +152,44 @@ export function AccountBody({
         )}
       </div>
       <p className="hint">Your scripts are then stored online, where only your account can open them.</p>
+    </form>
+  );
+}
+
+/** For a Google account: a way in on an iPhone's Home Screen, where Google's window cannot open. */
+function SetPassword({ email, busy, onSet }: { email: string; busy: boolean; onSet(password: string): void }) {
+  const [password, setPassword] = useState('');
+  return (
+    <form
+      className="account"
+      onSubmit={(event) => {
+        event.preventDefault();
+        onSet(password);
+      }}
+    >
+      {/* So that a password manager saves the password with the right email. */}
+      <input type="email" autoComplete="username" value={email} readOnly hidden />
+      <div className="field">
+        <label className="field-label" htmlFor="new-password">
+          Set a password for your phone
+        </label>
+        <input
+          id="new-password"
+          type="password"
+          autoComplete="new-password"
+          required
+          minLength={6}
+          value={password}
+          onChange={(event) => setPassword(event.target.value)}
+        />
+        <p className="hint">
+          The app on an iPhone's Home Screen cannot log in with Google. There, use this email and password. Google
+          keeps working here.
+        </p>
+      </div>
+      <button type="submit" className="btn btn-solid" disabled={busy}>
+        {busy ? 'One moment' : 'Set password'}
+      </button>
     </form>
   );
 }
