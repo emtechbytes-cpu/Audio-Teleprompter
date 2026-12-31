@@ -240,7 +240,7 @@ code {
 }
 
 select,
-input[type='text'] {
+input:is([type='text'], [type='email'], [type='password']) {
   width: 100%;
   min-height: 48px;
   padding: 8px 12px;
@@ -415,7 +415,7 @@ input[type='range']::-moz-range-thumb {
   flex-direction: column;
   min-height: 100vh;
   min-height: 100dvh;
-  max-width: 1360px;
+  max-width: 1600px;
   margin: 0 auto;
   padding: env(safe-area-inset-top) max(24px, env(safe-area-inset-right)) 0
     max(24px, env(safe-area-inset-left));
@@ -467,10 +467,79 @@ input[type='range']::-moz-range-thumb {
 .studio-main {
   flex: 1;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 380px;
+  grid-template-columns: 220px minmax(0, 1fr) 380px;
   gap: 24px;
   align-items: stretch;
   padding-bottom: 20px;
+}
+
+.script-list {
+  /* Scrolls by itself, so a long list never stretches the page. */
+  position: sticky;
+  top: 14px;
+  align-self: start;
+  max-height: calc(100dvh - 190px);
+  overflow-y: auto;
+}
+
+.script-list h2 {
+  padding: 8px 12px;
+  color: var(--muted);
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.script-list ul {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.script-list button {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  min-height: 56px;
+  padding: 8px 12px;
+  align-content: center;
+  text-align: left;
+  background: none;
+  border: 0;
+  border-radius: var(--radius);
+}
+
+.script-list button:hover,
+.script-list button[aria-current] {
+  background: var(--raised);
+}
+
+.script-list button:focus-visible {
+  outline-offset: -3px;
+}
+
+.account {
+  display: grid;
+  gap: 16px;
+}
+
+.account-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+}
+
+.account-line {
+  padding: 12px;
+  text-align: left;
+}
+
+.script-list-name {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .paper {
@@ -1830,6 +1899,17 @@ kbd {
 
 .narrow-only {
   display: none;
+}
+
+/* No room for three columns: My scripts opens the same list. */
+@media (max-width: 1180px) {
+  .studio-main {
+    grid-template-columns: minmax(0, 1fr) 380px;
+  }
+
+  .script-list {
+    display: none;
+  }
 }
 
 @media (max-width: 960px) {

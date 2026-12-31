@@ -51,6 +51,17 @@ export interface LibraryData {
   presets: StoredPreset[];
 }
 
+/** What to call a script in a list: one never named goes by its first words. */
+export function scriptTitle({ name, text }: Pick<StoredScript, 'name' | 'text'>): string {
+  if (name !== 'Untitled script') return name;
+  const firstLine = text
+    .split('\n')
+    .map((line) => line.replace(/^#+\s*/, '').trim())
+    .find((line) => line !== '');
+  if (firstLine === undefined) return name;
+  return firstLine.length > 60 ? `${firstLine.slice(0, 60).trimEnd()}…` : firstLine;
+}
+
 export function emptyLibrary(): LibraryData {
   return { version: DATA_VERSION, scripts: [], presets: [] };
 }

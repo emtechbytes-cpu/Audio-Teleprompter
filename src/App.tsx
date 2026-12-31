@@ -25,6 +25,9 @@ import type { MicCheckResult, MicSetupState } from './MicPanel';
 import SettingsSheet from './SettingsSheet';
 import PrompterScreen from './PrompterScreen';
 import { HelpScreen } from './HelpContent';
+import AccountSheet, { AccountLine } from './AccountSheet';
+import { useAccount } from './useAccount';
+import { noteDeleted } from './scriptSync';
 import LibraryPanel from './LibraryPanel';
 import type { Preset } from './presets';
 import type { StoredPosition, StoredScript } from './library';
@@ -122,6 +125,8 @@ const PAGE_ORIGIN = typeof window === 'undefined' ? '' : window.location.origin;
 /** On the phone: VoiceStudio is out of reach, but scripts can arrive. */
 const AWAY = typeof window !== 'undefined' && isAway(window.location.hostname);
 const SAFARI_TAB = isPlainSafariTab();
+const HOME_SCREEN_APP =
+  typeof navigator !== 'undefined' && (navigator as unknown as { standalone?: boolean }).standalone === true;
 /** Shown inside another app's page, which hands over the script. */
 const EMBEDDED = isEmbedded();
 const TOUCH_DEVICE =
@@ -207,11 +212,17 @@ export default function App() {
   // falls back to memory storage (and reports 'blocked') when localStorage is
   // unavailable, so this is safe even where window is missing (the tests).
   const [, setLibraryVersion] = useState(0);
+  /** Set below, once there is an account to tell. */
+  const libraryChangedRef = useRef((): void => undefined);
   const [library] = useState(() => {
     const { store: keyStore } = createBrowserKeyValueStore();
     const fresh = new LibraryStore({
       storage: keyStore,
-      onChange: () => setLibraryVersion((v) => v + 1),
+      onChange: () => {
+        setLibraryVersion((v) => v + 1);
+        libraryChangedRef.current();
+      },
+      onDelete: (id) => noteDeleted(browserTinyStore(), id),
     });
     // load() is synchronous and never fires onChange, so it is safe here.
     fresh.load();
@@ -249,6 +260,7 @@ export default function App() {
   const [adjustOpen, setAdjustOpen] = useState(false);
   // Prompt 5 state: library panel, the continue offer, update banner, wake lock.
   const [libraryOpen, setLibraryOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
   const [updateRegistration, setUpdateRegistration] =
     useState<PwaRegistrationLike | null>(null);
   const [updateDismissed, setUpdateDismissed] = useState(false);
@@ -927,6 +939,31 @@ export default function App() {
       listenerRef.current?.setWordsMode(clamped.howItChecks === 'words');
     }
   };
+
+  // --- the account: the same scripts on every device ------------------------
+
+  /** Another device or tab changed these scripts: show the open one as it is now. */
+  const handleReplaced = (ids: string[]): void => {
+    if (activeScriptId === null || !ids.includes(activeScriptId)) return;
+    const script = store.getScript(activeScriptId);
+    if (script === null) {
+      handleActiveChanged();
+      return;
+    }
+    setScriptText(script.text);
+    setChapters(parseScript(script.text));
+    setSettings({ ...script.settings });
+  };
+
+  const [accountMemory] = useState(browserTinyStore);
+  const account = useAccount({
+    library: store,
+    memory: accountMemory,
+    held: screen !== 'script' || hasSession,
+    isExample: (script) => script.name === 'My first script' && script.text === EXAMPLE_SCRIPT,
+    onReplaced: handleReplaced,
+  });
+  libraryChangedRef.current = account.changed;
 
   // --- Prompt 5: library handlers ---------------------------------------------
 
@@ -1666,6 +1703,15 @@ export default function App() {
   // --- render ---------------------------------------------------------------
 
   const activeScript = activeScriptId === null ? null : store.getScript(activeScriptId);
+  const accountLine = (
+    <AccountLine
+      account={account.state}
+      onOpen={() => {
+        setLibraryOpen(false);
+        setAccountOpen(true);
+      }}
+    />
+  );
   const customPresets = store
     .snapshot()
     .presets.map((preset) => ({ ...preset, builtIn: false }));
@@ -1785,6 +1831,12 @@ export default function App() {
         </div>
       )}
       <ScriptScreen
+        scripts={store.listScripts()}
+        activeScriptId={activeScriptId}
+        onOpenScript={handleOpenScript}
+        loggedIn={account.state.login === 'in'}
+        onOpenAccount={() => setAccountOpen(true)}
+        accountLine={accountLine}
         scriptName={activeScript?.name ?? 'My first script'}
         onRename={(name) => {
           if (activeScriptId !== null) store.renameScript(activeScriptId, name);
@@ -1872,6 +1924,16 @@ export default function App() {
           onOpen={handleOpenScript}
           onActiveChanged={handleActiveChanged}
           onClose={() => setLibraryOpen(false)}
+          accountLine={accountLine}
+        />
+      )}
+      {accountOpen && (
+        <AccountSheet
+          account={account.state}
+          actions={account.actions}
+          // An app on the iPhone's Home Screen cannot get an answer from a pop-up.
+          google={!HOME_SCREEN_APP}
+          onClose={() => setAccountOpen(false)}
         />
       )}
       {flashOverlay}

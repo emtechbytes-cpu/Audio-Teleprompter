@@ -83,6 +83,8 @@ export interface LibraryStoreDeps {
   onProblem?: (problem: StorageProblem | null) => void;
   /** Called whenever the data or the problem state changes, for the UI. */
   onChange?: () => void;
+  /** The user deleted a script (not: another device did). */
+  onDelete?: (id: string) => void;
 }
 
 type ResolvedDeps = {
@@ -100,7 +102,7 @@ function defaultMakeId(): string {
 
 export class LibraryStore {
   private readonly deps: ResolvedDeps;
-  private readonly callbacks: Pick<LibraryStoreDeps, 'onProblem' | 'onChange'>;
+  private readonly callbacks: Pick<LibraryStoreDeps, 'onProblem' | 'onChange' | 'onDelete'>;
 
   private data: LibraryData = emptyLibrary();
   private loadProblem: string | null = null;
@@ -119,7 +121,7 @@ export class LibraryStore {
       setTimer: deps.setTimer ?? ((fn, ms) => setTimeout(fn, ms)),
       clearTimer: deps.clearTimer ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>)),
     };
-    this.callbacks = { onProblem: deps.onProblem, onChange: deps.onChange };
+    this.callbacks = { onProblem: deps.onProblem, onChange: deps.onChange, onDelete: deps.onDelete };
   }
 
   /**
@@ -292,6 +294,7 @@ export class LibraryStore {
     const index = this.data.scripts.findIndex((script) => script.id === id);
     if (index === -1) return null;
     const [removed] = this.data.scripts.splice(index, 1);
+    this.callbacks.onDelete?.(id);
     this.undoable = removed;
     if (this.undoTimer !== null) this.deps.clearTimer(this.undoTimer);
     this.undoTimer = this.deps.setTimer(() => {
@@ -301,6 +304,29 @@ export class LibraryStore {
     }, UNDO_WINDOW_MS);
     this.markDirty();
     return removed;
+  }
+
+  /** A script as another device left it: kept exactly, dates included. */
+  putSynced(script: StoredScript): StoredScript {
+    const index = this.data.scripts.findIndex((old) => old.id === script.id);
+    if (index === -1) this.data.scripts.push(script);
+    else this.data.scripts[index] = script;
+    this.markDirty();
+    return script;
+  }
+
+  /** Another device deleted this script, or the account left this one. */
+  removeSynced(id: string): void {
+    this.data.scripts = this.data.scripts.filter((script) => script.id !== id);
+    this.markDirty();
+  }
+
+  /** Another tab saved: take its version, unless this one has unsaved work. */
+  reload(): boolean {
+    if (this.dirty) return false;
+    this.load();
+    this.callbacks.onChange?.();
+    return true;
   }
 
   undoDelete(): StoredScript | null {

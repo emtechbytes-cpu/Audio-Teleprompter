@@ -190,7 +190,7 @@ Example B: the example settings except unit = Sentence and Play each paragraph =
     chapter pause 3.00
 
 ## 9. Architecture
-- Vite, React, TypeScript in strict mode, Vitest. Runs entirely in the browser: no backend, accounts or analytics. Scripts stay on the device.
+- Vite, React, TypeScript in strict mode, Vitest. Runs entirely in the browser, without analytics. Scripts stay on the device, unless the user logs in.
 - The parser and playback engine are plain TypeScript with no React or browser imports.
 - The engine receives a Speaker (makes sound), a Clock (time and timers) and a Listener (the microphone, for Follow my voice), so tests can use fakes and the voice and recogniser can be replaced later.
 - `studioSpeaker.ts` implements Speaker over the recordings. The engine does not know which voice made them.
@@ -198,6 +198,14 @@ Example B: the example settings except unit = Sentence and Play each paragraph =
 - The wrap-up (time, tricky lines) is a passive observer of snapshots. "Practise these lines" runs a separate session and does not change the script's saved place.
 - The take log (section 11) is a passive observer of published snapshots. It never calls into the engine, so it cannot change playback. With the log off, no recorder, AudioContext, beep or flash exists. Its recorder is plain TypeScript with an injected clock; the sync beep and CSV download are the only browser parts.
 - Keep dependencies few. Ask before adding a large one.
+
+Accounts (optional, Firebase): `cloud.ts` holds every Firebase call and is loaded only when needed, `scriptSync.ts` decides per script what to send, fetch or keep twice, and `useAccount.ts` joins them to the app.
+- The library in localStorage stays the working copy. The app works the same offline or logged out.
+- Each online script has a version that rises by one per change; the database rules refuse any other step, so no device can write over a change it has not seen.
+- A script missing on a device is fetched again. Only an explicit delete removes it online, leaving an empty marker for the other devices.
+- Words changed on both sides: both versions are kept. Settings or place alone: the later one wins.
+- Nothing changes under a session: sync waits until it is over. One browser tab syncs for all.
+- Logging out removes from the device the scripts that are safely online, and keeps any that are not.
 
 ## 10. Known platform problems
 Handle these and test on real devices:

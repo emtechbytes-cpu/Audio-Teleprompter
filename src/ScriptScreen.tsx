@@ -7,11 +7,12 @@
  * away.
  */
 import { useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { parseScript } from './parser';
 import { directionsOf, itemsOf } from './lines';
 import { estimateChaptersMs, formatDurationMs } from './estimate';
 import type { PlaybackSettings } from './engine';
-import type { StoredPosition } from './library';
+import type { StoredPosition, StoredScript } from './library';
 import { MODES, modeOf, modePatch } from './modes';
 import type { ModeId } from './modes';
 import { Segmented, Slider } from './controls';
@@ -19,10 +20,17 @@ import MicPanel from './MicPanel';
 import type { MicSetupState } from './MicPanel';
 import Icon from './icons';
 import type { IconName } from './icons';
+import ScriptSidebar from './ScriptSidebar';
 import { PrepareBar } from './StudioPanel';
 import type { StudioState } from './useStudioVoice';
 
 export interface ScriptScreenProps {
+  scripts: StoredScript[];
+  activeScriptId: string | null;
+  onOpenScript(id: string): void;
+  loggedIn?: boolean;
+  onOpenAccount?(): void;
+  accountLine?: ReactNode;
   scriptName: string;
   onRename(name: string): void;
   scriptText: string;
@@ -159,12 +167,22 @@ export default function ScriptScreen(props: ScriptScreenProps) {
             <Icon name="help" />
             <span>Help</span>
           </button>
+          <button type="button" className="btn btn-quiet" onClick={props.onOpenAccount}>
+            <Icon name="person" />
+            <span>{props.loggedIn ? 'Account' : 'Log in'}</span>
+          </button>
         </div>
       </header>
 
       <Notices {...props} />
 
       <main className="studio-main">
+        <ScriptSidebar
+          scripts={props.scripts}
+          activeScriptId={props.activeScriptId}
+          onOpen={props.onOpenScript}
+          accountLine={props.accountLine}
+        />
         <section className={`paper${dropping ? ' paper-drop' : ''}`} aria-label="Script">
           <div className="paper-head">
             <input

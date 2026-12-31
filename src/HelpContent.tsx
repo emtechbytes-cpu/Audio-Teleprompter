@@ -113,9 +113,14 @@ export function HelpScreen({ onBack }: { onBack(): void }) {
       <section>
         <h2>Your scripts</h2>
         <p>
-          Scripts, settings and your place are saved on this device only. There is no account and
-          nothing is uploaded.
-          Use Export in My scripts to keep a copy or move to another device.
+          Everything you type or paste is saved by itself, and listed under My scripts. Press New for
+          the next script, and come back to any of them later.
+        </p>
+        <p>
+          Log in to have the same scripts on every device. They are then stored online, where only your
+          account can open them. If you change the same script on two devices, both versions are kept.
+          Voice recordings stay on each device: press Prepare voice once on each. Without logging in,
+          scripts are saved on this device only.
         </p>
         <p>
           Once a script is prepared, the app opens and plays it without internet.

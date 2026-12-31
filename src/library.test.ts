@@ -12,6 +12,7 @@ import {
   migrateLibraryData,
   parseExportFile,
   sanitizeSettings,
+  scriptTitle,
 } from './library';
 import type { ImportResolutions, LibraryData, StoredScript } from './library';
 
@@ -330,5 +331,14 @@ describe('applyImport', () => {
     const before = JSON.stringify(incoming);
     applyImport(existing, analysis, { scripts: { a: 'replace' }, presets: {} }, 5000, () => 'gen');
     expect(JSON.stringify(incoming)).toBe(before);
+  });
+});
+
+describe('scriptTitle', () => {
+  it('names a script that was never named by its first words', () => {
+    expect(scriptTitle({ name: 'Launch video', text: 'Hello.' })).toBe('Launch video');
+    expect(scriptTitle({ name: 'Untitled script', text: '\n# Three tips\nHello.' })).toBe('Three tips');
+    expect(scriptTitle({ name: 'Untitled script', text: ' \n' })).toBe('Untitled script');
+    expect(scriptTitle({ name: 'Untitled script', text: 'word '.repeat(40) }).length).toBeLessThanOrEqual(61);
   });
 });

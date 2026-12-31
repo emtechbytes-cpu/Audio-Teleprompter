@@ -1,0 +1,33 @@
+rules_version = '2';
+
+// Every person can reach only their own scripts, and nobody anyone else's.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /users/{uid}/scripts/{scriptId} {
+      function isOwner() {
+        return request.auth != null && request.auth.uid == uid;
+      }
+
+      // A deleted script stays as an empty marker, so other devices learn of it.
+      function isScript(data) {
+        return data.keys().hasOnly(['version', 'deleted', 'name', 'text', 'settings', 'lastPosition', 'createdAt', 'updatedAt'])
+          && data.version is int
+          && data.updatedAt is number
+          && (data.deleted == true
+            ? data.keys().hasOnly(['version', 'deleted', 'updatedAt'])
+            : data.deleted == false
+              && data.name is string && data.name.size() <= 500
+              && data.text is string && data.text.size() <= 300000
+              && data.settings is map && data.settings.size() <= 60
+              && (data.lastPosition == null || data.lastPosition is map)
+              && data.createdAt is number);
+      }
+
+      allow read, delete: if isOwner();
+      allow create: if isOwner() && isScript(request.resource.data) && request.resource.data.version == 1;
+      // One step at a time: a device that missed a change cannot write over it.
+      allow update: if isOwner() && isScript(request.resource.data)
+        && request.resource.data.version == resource.data.version + 1;
+    }
+  }
+}

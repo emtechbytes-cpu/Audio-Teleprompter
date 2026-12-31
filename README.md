@@ -6,8 +6,8 @@ you hear the line, you say the line, the camera sees you say it.
 
 Local-first by design:
 
-- Your scripts live in your browser's storage on this device. Nothing is
-  uploaded, there is no account, and there is no analytics.
+- Your scripts live in your browser's storage on this device. Only if you
+  log in are they also stored online, for your other devices. There is no analytics.
 - The voice is Kokoro, a natural text-to-speech model that runs **on this device**.
 - "Follow my voice" (optional) listens through the microphone and runs a
   Whisper speech-recognition model **on this device**. Audio never leaves it.
@@ -181,6 +181,22 @@ Before and after:
 - **Phone support** — installable, opens offline after the first visit, keeps
   the screen awake, and pauses cleanly if a call interrupts.
 - **Updates** — offered, never forced, and never during a session.
+
+## Accounts and sync
+
+Logging in is optional. Logged in, scripts, their settings and the place where you
+stopped are the same on every device. Recordings, saved setups and preferences stay
+on each device.
+
+- **Firebase project:** `audio-teleprompter-c994` (login by email or Google, and a
+  Firestore database in London). The keys in `src/cloud.ts` name the project and are
+  public by design; `firestore.rules` is what keeps each person's scripts private.
+- **Change the rules:** edit `firestore.rules`, then `firebase deploy --only firestore:rules`.
+- **Google login** works only on addresses listed in the Firebase console under
+  Authentication, Settings, Authorized domains.
+- **Practice server** (needs Java): `firebase emulators:start --only auth,firestore`,
+  and start or build the app with `VITE_FIREBASE_EMULATOR=1`.
+- **How it decides** what to send, fetch or keep twice: `src/scriptSync.ts`.
 
 ## The voices
 

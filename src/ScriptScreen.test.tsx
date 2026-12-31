@@ -28,6 +28,9 @@ const noStudio: StudioState = {
 };
 
 const baseProps: ScriptScreenProps = {
+  scripts: [],
+  activeScriptId: null,
+  onOpenScript: noop,
   scriptName: 'Demo',
   onRename: noop,
   scriptText: 'Hello there. Second line.\n\nThird line.',

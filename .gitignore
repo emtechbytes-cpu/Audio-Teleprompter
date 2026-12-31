@@ -5,3 +5,8 @@ dist
 npm-debug.log*
 # Scripts and voice recordings waiting for the phone: private, never committed
 .phone-link/
+
+# Written by the Firebase tool
+firebase-debug.log*
+firestore-debug.log*
+.firebase/

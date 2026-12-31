@@ -8,8 +8,9 @@
  * choice, and anything left undecided is skipped.
  */
 import { useId, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import type { ConflictResolution, ImportAnalysis, ImportReport } from './library';
-import { describeImportPlan } from './library';
+import { describeImportPlan, scriptTitle } from './library';
 import type { LibraryStore } from './libraryStore';
 import Sheet from './Sheet';
 import Icon from './icons';
@@ -22,6 +23,7 @@ export interface LibraryPanelProps {
   /** The active script was replaced or deleted by an import/delete. */
   onActiveChanged(): void;
   onClose(): void;
+  accountLine?: ReactNode;
 }
 
 type ImportPhase =
@@ -35,6 +37,7 @@ export default function LibraryPanel({
   onOpen,
   onActiveChanged,
   onClose,
+  accountLine,
 }: LibraryPanelProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -46,7 +49,7 @@ export default function LibraryPanel({
     presets: Record<string, ConflictResolution>;
   }>({ scripts: {}, presets: {} });
 
-  const scripts = store.listScripts();
+  const scripts = store.listScripts().sort((a, b) => b.updatedAt - a.updatedAt);
   const undoable = store.getUndoable();
   const saveProblem = store.getSaveProblem();
 
@@ -206,7 +209,7 @@ export default function LibraryPanel({
 
             {undoable !== null && (
               <p className="notice" role="status">
-                Deleted “{undoable.name}”.{' '}
+                Deleted “{scriptTitle(undoable)}”.{' '}
                 <button type="button" className="link-btn" onClick={handleUndo}>
                   Undo
                 </button>
@@ -248,7 +251,7 @@ export default function LibraryPanel({
                         onClick={() => onOpen(script.id)}
                       >
                         <span>
-                          {script.name}
+                          {scriptTitle(script)}
                           {script.id === activeScriptId ? ' (open)' : ''}
                         </span>
                         <span className="hint">
@@ -291,6 +294,8 @@ export default function LibraryPanel({
                 ))}
               </ul>
             )}
+
+            {accountLine}
 
             <div className="library-footer">
               <button type="button" className="btn btn-solid" onClick={handleNew}>
